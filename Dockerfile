@@ -16,11 +16,11 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish ./
 
-# Non-root user. Secrets (ConnectionStrings__Default, Auth__*) are supplied at run time.
-RUN groupadd --system app && useradd --system --gid app --no-create-home app
-USER app
+# Non-root: the base image ships an `app` user (UID in $APP_UID).
+# Secrets (ConnectionStrings__Default, Auth__*) are supplied at run time.
+USER $APP_UID
 
-ENV ASPNETCORE_URLS=http://+:8080 \
+ENV ASPNETCORE_HTTP_PORTS=8080 \
     ASPNETCORE_ENVIRONMENT=Production
 EXPOSE 8080
 

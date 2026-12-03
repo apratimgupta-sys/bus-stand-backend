@@ -54,6 +54,8 @@ dotnet tool restore --tool-manifest backend/.config/dotnet-tools.json
 dotnet tool run dotnet-ef database update --project backend/src/RmcBusStand.Api --connection "$ConnectionStrings__Default"
 ```
 
+For Supabase, use the session pooler (port 5432) or the direct connection, not the transaction pooler (6543).
+
 ## Health
 
 `GET /health` is anonymous and returns 200 when the database answers, 503 otherwise.
