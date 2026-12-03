@@ -67,8 +67,9 @@ public sealed class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// <c>from</c> and <c>to</c> are ISO-8601 timestamps (UTC unless an offset is given), both inclusive.
-    /// Newest first, at most 500 rows.
+    /// <c>from</c> and <c>to</c> are ISO-8601 timestamps (UTC unless an offset is given), both
+    /// inclusive, or plain dates (YYYY-MM-DD) meaning whole IST days: <c>from=2026-12-03</c>
+    /// starts at 00:00 IST and <c>to=2026-12-03</c> ends at midnight IST. Newest first, at most 500 rows.
     /// </summary>
     [HttpGet("audit")]
     public async Task<IActionResult> Audit(
@@ -81,8 +82,8 @@ public sealed class AdminController : ControllerBase
                 return ApiProblem.Result(400, "VALIDATION", "entityId must be a UUID.");
             entityGuid = parsed;
         }
-        if (!TryParseTimestamp(from, out var fromAt) || !TryParseTimestamp(to, out var toAt))
-            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps.");
+        if (!TryParseRange(from, to, out var fromAt, out var toBefore))
+            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps or YYYY-MM-DD dates.");
 
         var query = _db.AuditLogs.AsNoTracking().AsQueryable();
         if (!string.IsNullOrEmpty(entity))
@@ -91,8 +92,8 @@ public sealed class AdminController : ControllerBase
             query = query.Where(a => a.EntityId == eid);
         if (fromAt is { } f)
             query = query.Where(a => a.At >= f);
-        if (toAt is { } t)
-            query = query.Where(a => a.At <= t);
+        if (toBefore is { } t)
+            query = query.Where(a => a.At < t);
 
         var rows = await query.OrderByDescending(a => a.At).ThenByDescending(a => a.Id).Take(MaxAuditRows).ToListAsync(ct);
         return Ok(rows.Select(a => new AuditRow(
@@ -107,14 +108,14 @@ public sealed class AdminController : ControllerBase
     [HttpGet("rejected-items")]
     public async Task<IActionResult> RejectedItems([FromQuery] string? from, [FromQuery] string? to, CancellationToken ct)
     {
-        if (!TryParseTimestamp(from, out var fromAt) || !TryParseTimestamp(to, out var toAt))
-            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps.");
+        if (!TryParseRange(from, to, out var fromAt, out var toBefore))
+            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps or YYYY-MM-DD dates.");
 
         var query = _db.RejectedItems.AsNoTracking().AsQueryable();
         if (fromAt is { } f)
             query = query.Where(r => r.At >= f);
-        if (toAt is { } t)
-            query = query.Where(r => r.At <= t);
+        if (toBefore is { } t)
+            query = query.Where(r => r.At < t);
 
         var rows = await query.OrderByDescending(r => r.At).ThenByDescending(r => r.Id).Take(MaxRejectedRows).ToListAsync(ct);
         return Ok(rows.Select(r => new RejectedItemRow(r.Id, r.ItemId, r.Kind, r.Op, r.Code, r.DeviceId, ParseJson(r.Payload), r.At)));
@@ -160,11 +161,36 @@ public sealed class AdminController : ControllerBase
         _ => ApiProblem.Result(400, code),
     };
 
-    private static bool TryParseTimestamp(string? value, out DateTimeOffset? at)
+    private static readonly TimeSpan Ist = new(5, 30, 0);
+
+    /// <summary>
+    /// Parses an inclusive <c>from</c> and an exclusive upper bound from <c>to</c>. A plain date is
+    /// a whole IST day; a timestamp is inclusive (its upper bound is one microsecond later, the
+    /// database's resolution).
+    /// </summary>
+    private static bool TryParseRange(string? from, string? to, out DateTimeOffset? fromAt, out DateTimeOffset? toBefore)
+    {
+        toBefore = null;
+        if (!TryParseInstant(from, out fromAt, out _) || !TryParseInstant(to, out var toAt, out var toIsDate))
+            return false;
+        if (toAt is { } t)
+            toBefore = toIsDate ? t.AddDays(1) : t.AddTicks(TimeSpan.TicksPerMicrosecond);
+        return true;
+    }
+
+    /// <summary>A plain YYYY-MM-DD date is 00:00 IST on that day; a timestamp is UTC unless an offset is given.</summary>
+    private static bool TryParseInstant(string? value, out DateTimeOffset? at, out bool isDate)
     {
         at = null;
+        isDate = false;
         if (string.IsNullOrEmpty(value))
             return true;
+        if (DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+        {
+            at = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), Ist).ToUniversalTime();
+            isDate = true;
+            return true;
+        }
         if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
             return false;

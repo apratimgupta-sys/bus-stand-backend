@@ -253,6 +253,35 @@ public class AdminTests : IDisposable
     }
 
     [Fact]
+    public async Task Date_only_from_and_to_mean_whole_IST_days()
+    {
+        var entityId = Guid.CreateVersion7();
+        var ist = TimeSpan.FromHours(5.5);
+        var before = new DateTimeOffset(2030, 6, 30, 23, 50, 0, ist).ToUniversalTime();
+        var start = new DateTimeOffset(2030, 7, 1, 0, 10, 0, ist).ToUniversalTime();
+        var end = new DateTimeOffset(2030, 7, 1, 23, 59, 59, ist).AddTicks(9_999_990).ToUniversalTime(); // last microsecond
+        var after = new DateTimeOffset(2030, 7, 2, 0, 0, 0, ist).ToUniversalTime();
+        var items = new[] { Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7() };
+        await using (var db = _postgres.CreateDbContext())
+        {
+            db.AuditLogs.AddRange(
+                Audit("Entry", entityId, "Before", before), Audit("Entry", entityId, "Start", start),
+                Audit("Entry", entityId, "End", end), Audit("Entry", entityId, "After", after));
+            db.RejectedItems.AddRange(new[] { before, start, end, after }.Select((at, i) => Rejected(items[i], "entry", "create", "VALIDATION", at, "{}")));
+            await db.SaveChangesAsync();
+        }
+
+        var audit = await AuditAsync($"entityId={entityId}&from=2030-07-01&to=2030-07-01");
+        Assert.Equal(["End", "Start"], audit.Select(r => r.GetProperty("action").GetString()));
+
+        var response = await AdminGetAsync("/api/admin/rejected-items?from=2030-07-01&to=2030-07-01");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var rejected = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.EnumerateArray()
+            .Select(r => r.GetProperty("itemId").GetGuid()).Where(items.Contains).ToList();
+        Assert.Equal([items[2], items[1]], rejected);
+    }
+
+    [Fact]
     public async Task Audit_query_is_capped_at_500_rows()
     {
         var entityId = Guid.CreateVersion7();
