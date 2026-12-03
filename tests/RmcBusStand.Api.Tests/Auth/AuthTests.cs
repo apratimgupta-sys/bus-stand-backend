@@ -187,6 +187,15 @@ public class AuthTests : IDisposable
     }
 
     [Fact]
+    public async Task Parallel_failed_logins_cannot_exceed_the_limit()
+    {
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => LoginAsync("parallel-user", "bad")));
+
+        Assert.Equal(5, responses.Count(r => r.StatusCode == HttpStatusCode.Unauthorized));
+        Assert.Equal(5, responses.Count(r => (int)r.StatusCode == 429));
+    }
+
+    [Fact]
     public async Task Seeder_runs_twice_and_leaves_exactly_two_users()
     {
         for (var i = 0; i < 2; i++)

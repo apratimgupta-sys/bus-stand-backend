@@ -17,6 +17,10 @@ public sealed record AuthResponse(string AccessToken, string RefreshToken, strin
 [Route("api/auth")]
 public sealed class AuthController : ControllerBase
 {
+    private static readonly User DummyUser = new();
+    private static readonly string DummyHash =
+        new PasswordHasher<User>().HashPassword(DummyUser, "dummy-password-for-timing");
+
     private readonly AppDbContext _db;
     private readonly TokenService _tokens;
     private readonly LoginRateLimiter _limiter;
@@ -37,20 +41,23 @@ public sealed class AuthController : ControllerBase
             return ApiProblem.Result(400, "VALIDATION", "username, password and deviceId are required.");
 
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        if (_limiter.IsBlocked(request.Username, ip))
+        var reservation = _limiter.TryReserve(request.Username, ip);
+        if (reservation is null)
             return ApiProblem.Result(429, "RATE_LIMITED", "Too many failed logins. Try again in a minute.");
 
         var user = await _db.Users.SingleOrDefaultAsync(u => u.Username == request.Username);
-        var verified = user is { IsActive: true }
-            && new PasswordHasher<User>().VerifyHashedPassword(user, user.PasswordHash, request.Password)
-                != PasswordVerificationResult.Failed;
-        if (!verified)
-        {
-            _limiter.RecordFailure(request.Username, ip);
-            return ApiProblem.Result(401, "UNAUTHORIZED", "Invalid username or password.");
-        }
 
-        return Ok(ToResponse(await _tokens.IssueAsync(user!, request.DeviceId)));
+        // Always run one password verification (against a dummy hash when the user is
+        // missing) so unknown, inactive and known users cost the same.
+        var hasher = new PasswordHasher<User>();
+        var result = user is null
+            ? hasher.VerifyHashedPassword(DummyUser, DummyHash, request.Password)
+            : hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password);
+        if (user is not { IsActive: true } || result == PasswordVerificationResult.Failed)
+            return ApiProblem.Result(401, "UNAUTHORIZED", "Invalid username or password.");
+
+        _limiter.Release(reservation);
+        return Ok(ToResponse(await _tokens.IssueAsync(user, request.DeviceId)));
     }
 
     [HttpPost("refresh")]
