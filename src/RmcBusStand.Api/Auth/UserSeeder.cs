@@ -38,10 +38,10 @@ public sealed class UserSeeder
             await EnsureAsync(Role.Officer, _options.OfficerUsername, _options.OfficerPassword, ct);
             await EnsureAsync(Role.Admin, _options.AdminUsername, _options.AdminPassword, ct);
         }
-        catch (Exception ex) when (FindPostgres(ex)?.SqlState == PostgresErrorCodes.UndefinedTable)
+        catch (Exception ex) when (FindPostgres(ex)?.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidCatalogName)
         {
             throw new InvalidOperationException(
-                "Database not migrated: run the migration bundle (see backend/README.md) before starting the API.", ex);
+                "Database not migrated: run the migration bundle (see backend/README.md) before starting the API; it creates the database if needed.", ex);
         }
     }
 

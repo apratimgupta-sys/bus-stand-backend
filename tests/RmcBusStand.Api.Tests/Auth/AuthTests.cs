@@ -330,6 +330,19 @@ public class AuthTests : IDisposable
     }
 
     [Fact]
+    public async Task Seeder_on_a_database_that_does_not_exist_fails_with_the_same_message()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        AppDbContext.Configure(options,
+            new Npgsql.NpgsqlConnectionStringBuilder(_postgres.ConnectionString) { Database = $"missing_{Guid.NewGuid():N}" }.ConnectionString);
+        await using var db = new AppDbContext(options.Options);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Seeder(db, "counter", "rmc-admin").SeedAsync());
+
+        Assert.Contains("not migrated", ex.Message);
+    }
+
+    [Fact]
     public async Task RevokeAllForRole_revokes_only_that_roles_tokens()
     {
         var officer = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "revoke-all");
