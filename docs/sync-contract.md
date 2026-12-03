@@ -88,8 +88,9 @@ at most 500 characters).
   unknown, the change is still applied and the audit row carries no officer name.
 - The counter may update or void only entries whose business date is **today in IST by the
   server's clock**. Older entries are answered `rejected` / `DAY_LOCKED` (admin can still change
-  them). Use the `businessDate` from the last pull, not the phone's clock, to decide whether to
-  offer edit and void.
+  them). The phone offers edit and void when the entry's business date is today in IST by the
+  phone's clock; the server enforces `DAY_LOCKED` regardless. The phone records the server–phone
+  clock offset at each pull and warns the officer when it exceeds 5 minutes.
 
 ### Response
 
