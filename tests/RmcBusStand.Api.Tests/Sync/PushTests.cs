@@ -289,18 +289,19 @@ public class PushTests : IDisposable
     // ---- further coverage of the rulings ----
 
     [Fact]
-    public async Task Update_and_void_of_todays_entry_resolve_aliases_and_are_audited_with_officer_name()
+    public async Task Update_and_void_of_todays_entry_resolve_aliases_and_are_audited_with_the_on_duty_officer()
     {
         var suffix = Suffix();
-        var (officerId, busA, busB, busBAlias, entryId, voidId) = (NewId(), NewId(), NewId(), NewId(), NewId(), NewId());
+        var (creator, onDuty, onDutyAlias, busA, busB, busBAlias, entryId, voidId) =
+            (NewId(), NewId(), NewId(), NewId(), NewId(), NewId(), NewId(), NewId());
         await PushAsync(Payload(
-            officers: [Officer(officerId, $"Dinesh {suffix}")],
+            officers: [Officer(creator, $"Dinesh {suffix}"), Officer(onDuty, $"Mahesh {suffix}"), Officer(onDutyAlias, $"mahesh  {suffix}")],
             buses: [Bus(busA, $"JH06A{suffix}"), Bus(busB, $"JH06B{suffix}", busType: 1), Bus(busBAlias, $"jh06b-{suffix}")],
-            entries: [Create(entryId, busA, officerId, tickets: 42, amountPaise: 1_260_000), Create(voidId, busA, officerId)]));
+            entries: [Create(entryId, busA, creator, tickets: 42, amountPaise: 1_260_000), Create(voidId, busA, creator)]));
 
         var results = await PushAsync(Payload(entries:
         [
-            Update(entryId, busId: busBAlias, tickets: 40, amountPaise: 1_200_000),
+            Update(entryId, busId: busBAlias, tickets: 40, amountPaise: 1_200_000, officerId: onDutyAlias),
             Void(voidId, "Entered twice"),
             Update(NewId(), busId: null, tickets: 1, amountPaise: 1),
             new { op = "bogus", id = entryId },
@@ -311,11 +312,108 @@ public class PushTests : IDisposable
         await using var db = _postgres.CreateDbContext();
         var entry = await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId);
         Assert.Equal((busB, 40, 12000.00m, BusType.Intrastate), (entry.BusId, entry.Tickets, entry.Amount, entry.BusTypeSnapshot));
+        Assert.Equal($"Dinesh {suffix}", entry.OfficerNameSnapshot);
         Assert.True((await db.Entries.AsNoTracking().SingleAsync(e => e.Id == voidId)).IsVoided);
         var update = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.EntityId == entryId && a.Action == "Update");
-        Assert.Equal(($"Dinesh {suffix}", "device-1"), (update.OfficerName, update.DeviceId));
+        Assert.Equal(($"Mahesh {suffix}", "device-1"), (update.OfficerName, update.DeviceId));
         var voided = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.EntityId == voidId && a.Action == "Void");
-        Assert.Equal("Entered twice", voided.Reason);
+        Assert.Equal(("Entered twice", null), (voided.Reason, voided.OfficerName));
+    }
+
+    [Fact]
+    public async Task Update_and_void_without_opId_are_rejected_VALIDATION_with_the_server_entry()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, entryId) = (NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Rajesh {suffix}")],
+            buses: [Bus(busId, $"JH15{suffix}")],
+            entries: [Create(entryId, busId, officerId, tickets: 42, amountPaise: 1_260_000)]));
+
+        var raw = await PushRawAsync(Payload(entries:
+        [
+            new { op = "update", id = entryId, tickets = 40 },
+            new { op = "void", id = entryId, voidReason = "x", opId = Guid.Empty },
+        ]));
+
+        var results = await ResultsJsonAsync(raw);
+        Assert.Equal(["rejected", "rejected"], results.Select(r => r.GetProperty("status").GetString()));
+        Assert.Equal(["VALIDATION", "VALIDATION"], results.Select(r => r.GetProperty("code").GetString()));
+        Assert.All(results, r => Assert.Equal(42, r.GetProperty("entry").GetProperty("tickets").GetInt32()));
+        await using var db = _postgres.CreateDbContext();
+        var entry = await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId);
+        Assert.Equal((42, false), (entry.Tickets, entry.IsVoided));
+    }
+
+    [Fact]
+    public async Task Resent_sequence_of_updates_is_duplicate_and_does_not_replay_the_older_value()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, entryId) = (NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Sanjay {suffix}")],
+            buses: [Bus(busId, $"JH16{suffix}")],
+            entries: [Create(entryId, busId, officerId, tickets: 42, amountPaise: 1_260_000)]));
+        var payload = Payload(entries: [Update(entryId, null, tickets: 40, amountPaise: null), Update(entryId, null, tickets: 41, amountPaise: null)]);
+        Assert.Equal(["accepted", "accepted"], (await PushAsync(payload)).Select(r => r.Status));
+        var before = await CountsAsync();
+
+        var again = await PushAsync(payload);
+
+        Assert.Equal([new Result(entryId, "duplicate", null, null), new Result(entryId, "duplicate", null, null)], again);
+        Assert.Equal(before, await CountsAsync());
+        await using var db = _postgres.CreateDbContext();
+        Assert.Equal(41, (await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId)).Tickets);
+        Assert.Equal(2, await db.AppliedOps.CountAsync(o => o.EntryId == entryId));
+
+        // After midnight the same resend is still a duplicate, not DAY_LOCKED.
+        _factory.Clock.UtcNow = new DateTimeOffset(2026, 12, 3, 19, 0, 0, TimeSpan.Zero);
+        _officerToken = null;
+        Assert.Equal([new Result(entryId, "duplicate", null, null), new Result(entryId, "duplicate", null, null)], await PushAsync(payload));
+    }
+
+    [Fact]
+    public async Task Op_id_already_used_for_another_entry_is_rejected_VALIDATION()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, first, second, opId) = (NewId(), NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Manoj {suffix}")],
+            buses: [Bus(busId, $"JH17{suffix}")],
+            entries: [Create(first, busId, officerId), Create(second, busId, officerId)]));
+        Assert.Equal("accepted", Assert.Single(await PushAsync(Payload(entries: [Update(first, null, 1, null, opId: opId)]))).Status);
+
+        var results = await PushAsync(Payload(entries: [Update(second, null, 2, null, opId: opId)]));
+
+        Assert.Equal([new Result(second, "rejected", null, "VALIDATION")], results);
+    }
+
+    [Fact]
+    public async Task DAY_LOCKED_update_and_void_carry_the_current_server_entry()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, entryId) = (NewId(), NewId(), NewId());
+        var yesterday = _factory.Clock.UtcNow.AddDays(-1);
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Sunil {suffix}")],
+            buses: [Bus(busId, $"JH18{suffix}")],
+            entries: [Create(entryId, busId, officerId, tickets: 42, amountPaise: 1_260_000, deviceCreatedAt: yesterday)]));
+
+        var raw = await PushRawAsync(Payload(entries: [Update(entryId, null, 40, null), Void(entryId, "Entered twice")]));
+
+        var results = await ResultsJsonAsync(raw);
+        foreach (var r in results)
+        {
+            Assert.Equal(("rejected", "DAY_LOCKED"), (r.GetProperty("status").GetString(), r.GetProperty("code").GetString()));
+            var entry = r.GetProperty("entry");
+            Assert.Equal((entryId, busId, officerId, 42, 1_260_000L, "2026-12-02", false),
+                (entry.GetProperty("id").GetGuid(), entry.GetProperty("busId").GetGuid(), entry.GetProperty("officerId").GetGuid(),
+                    entry.GetProperty("tickets").GetInt32(), entry.GetProperty("amountPaise").GetInt64(),
+                    entry.GetProperty("businessDate").GetString(), entry.GetProperty("isVoided").GetBoolean()));
+        }
+        // Results that are not rejections carry no entry.
+        var ok = await PushRawAsync(Payload(entries: [Create(NewId(), busId, officerId)]));
+        Assert.DoesNotContain("\"entry\"", await ok.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -482,7 +580,7 @@ public class PushTests : IDisposable
             [
                 Create(badEntry, busId, officerId, tickets: -3, amountPaise: 987_654),
                 Create(goodEntry, busId, officerId),
-                new { op = "void", id = unknownEntry, voidReason = "gone" },
+                Void(unknownEntry, "gone"),
             ]), client: client);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -530,10 +628,12 @@ public class PushTests : IDisposable
     private object Create(Guid id, Guid busId, Guid officerId, int tickets = 42, long amountPaise = 1_260_000, DateTimeOffset? deviceCreatedAt = null) =>
         new { op = "create", id, busId, officerId, tickets, amountPaise, deviceCreatedAt = deviceCreatedAt ?? _factory.Clock.UtcNow };
 
-    private static object Update(Guid id, Guid? busId, int? tickets, long? amountPaise) =>
-        new { op = "update", id, busId, tickets, amountPaise };
+    /// <summary>Each call is a new outbox op (new opId) unless one is given; resending the same object resends the op.</summary>
+    private static object Update(Guid id, Guid? busId, int? tickets, long? amountPaise, Guid? opId = null, Guid? officerId = null) =>
+        new { op = "update", id, opId = opId ?? NewId(), officerId, busId, tickets, amountPaise };
 
-    private static object Void(Guid id, string voidReason) => new { op = "void", id, voidReason };
+    private static object Void(Guid id, string voidReason, Guid? opId = null, Guid? officerId = null) =>
+        new { op = "void", id, opId = opId ?? NewId(), officerId, voidReason };
 
     private static object Payload(object[]? officers = null, object[]? buses = null, object[]? entries = null) =>
         new { deviceId = "device-1", officers = officers ?? [], buses = buses ?? [], entries = entries ?? [] };
@@ -551,6 +651,13 @@ public class PushTests : IDisposable
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/sync/push") { Content = JsonContent.Create(payload) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return await (client ?? _client).SendAsync(request);
+    }
+
+    private static async Task<List<JsonElement>> ResultsJsonAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("results").EnumerateArray().Select(e => e.Clone()).ToList();
     }
 
     private async Task<List<Result>> PushAsync(object payload)

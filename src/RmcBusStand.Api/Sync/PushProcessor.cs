@@ -71,8 +71,14 @@ public sealed partial class PushProcessor
                     results.Add(await RunItemAsync(new PushItem(b.Id, "bus", "create", b), deviceId,
                         () => _masters.CreateBusAsync(b.Id, b.RegNo, b.BusType, b.CreatedAt, masterActor, ct), ct));
                 foreach (var e in request.Entries ?? [])
-                    results.Add(await RunItemAsync(new PushItem(e.Id, "entry", OpName(e.Op), e), deviceId,
-                        () => ApplyEntryAsync(e, deviceId, ct), ct));
+                {
+                    var result = await RunItemAsync(new PushItem(e.Id, "entry", OpName(e.Op), e), deviceId,
+                        () => ApplyEntryAsync(e, deviceId, ct), ct);
+                    // A rejected change carries the server's current entry so the phone can show it.
+                    if (result.Status == ItemResult.RejectedStatus && e.Op is ("update" or "void"))
+                        result = result with { Entry = await CurrentEntryAsync(e.Id, ct) };
+                    results.Add(result);
+                }
 
                 await tx.CommitAsync(ct);
                 return new PushResponse(results);
@@ -185,23 +191,20 @@ public sealed partial class PushProcessor
 
     private static string OpName(string? op) => op is "create" or "update" or "void" ? op : "invalid";
 
-    private async Task<ItemResult> ApplyEntryAsync(PushEntry e, string deviceId, CancellationToken ct)
+    private async Task<ItemResult> ApplyEntryAsync(PushEntry e, string deviceId, CancellationToken ct) =>
+        e.Op switch
+        {
+            "create" => ToItemResult(e.Id, await CreateEntryAsync(e, deviceId, ct)),
+            "update" or "void" => await ApplyChangeAsync(e, deviceId, ct),
+            _ => ItemResult.Rejected(e.Id, Validation),
+        };
+
+    private static ItemResult ToItemResult(Guid id, WriteResult result) => result.Status switch
     {
-        var result = e.Op switch
-        {
-            "create" => await CreateEntryAsync(e, deviceId, ct),
-            "update" => await UpdateEntryAsync(e, deviceId, ct),
-            "void" => await _entries.VoidAsync(e.Id, e.VoidReason ?? string.Empty,
-                new Actor(Role.Officer, deviceId, await EntryOfficerNameAsync(e.Id, ct)), ct),
-            _ => WriteResult.Rejected(Validation),
-        };
-        return result.Status switch
-        {
-            WriteStatus.Accepted => ItemResult.Accepted(e.Id),
-            WriteStatus.Duplicate => ItemResult.Duplicate(e.Id),
-            _ => ItemResult.Rejected(e.Id, result.Code ?? Validation),
-        };
-    }
+        WriteStatus.Accepted => ItemResult.Accepted(id),
+        WriteStatus.Duplicate => ItemResult.Duplicate(id),
+        _ => ItemResult.Rejected(id, result.Code ?? Validation),
+    };
 
     private async Task<WriteResult> CreateEntryAsync(PushEntry e, string deviceId, CancellationToken ct)
     {
@@ -220,7 +223,34 @@ public sealed partial class PushProcessor
             new Actor(Role.Officer, deviceId, officerName), ct);
     }
 
-    private async Task<WriteResult> UpdateEntryAsync(PushEntry e, string deviceId, CancellationToken ct)
+    /// <summary>
+    /// An update or void from the counter. Each op is applied at most once: its <c>opId</c> is
+    /// recorded in applied_ops with the change (or with a no-op resend), and a later op with that
+    /// id is a duplicate. The audit names the on-duty officer the op carries, or none.
+    /// </summary>
+    private async Task<ItemResult> ApplyChangeAsync(PushEntry e, string deviceId, CancellationToken ct)
+    {
+        if (e.OpId is not { } opId || opId == Guid.Empty)
+            return ItemResult.Rejected(e.Id, Validation);
+
+        var appliedTo = await _db.AppliedOps.Where(o => o.OpId == opId).Select(o => (Guid?)o.EntryId).SingleOrDefaultAsync(ct);
+        if (appliedTo is { } entryId)
+            return entryId == e.Id ? ItemResult.Duplicate(e.Id) : ItemResult.Rejected(e.Id, Validation);
+
+        var actor = new Actor(Role.Officer, deviceId, await OnDutyOfficerNameAsync(e.OfficerId, ct));
+        var result = e.Op == "update"
+            ? await UpdateEntryAsync(e, actor, ct)
+            : await _entries.VoidAsync(e.Id, e.VoidReason ?? string.Empty, actor, ct);
+
+        if (result.Status != WriteStatus.Rejected)
+        {
+            _db.AppliedOps.Add(new AppliedOp { OpId = opId, EntryId = e.Id, Kind = e.Op!, At = _clock.UtcNow.ToUniversalTime() });
+            await _db.SaveChangesAsync(ct);
+        }
+        return ToItemResult(e.Id, result);
+    }
+
+    private async Task<WriteResult> UpdateEntryAsync(PushEntry e, Actor actor, CancellationToken ct)
     {
         Guid? busId = null;
         if (e.BusId is { } requestedBus)
@@ -229,13 +259,19 @@ public sealed partial class PushProcessor
             if (busId is null)
                 return WriteResult.Rejected(Validation);
         }
-
-        var actor = new Actor(Role.Officer, deviceId, await EntryOfficerNameAsync(e.Id, ct));
         return await _entries.UpdateAsync(e.Id, new EntryChange(busId, e.Tickets, e.AmountPaise), actor, null, ct);
     }
 
-    private Task<string?> EntryOfficerNameAsync(Guid entryId, CancellationToken ct) =>
-        _db.Entries.Where(x => x.Id == entryId).Select(x => (string?)x.OfficerNameSnapshot).SingleOrDefaultAsync(ct);
+    /// <summary>The on-duty officer's name (aliases resolved); null when none was sent or the id is unknown.</summary>
+    private async Task<string?> OnDutyOfficerNameAsync(Guid? officerId, CancellationToken ct)
+    {
+        if (officerId is not { } requested || await _masters.ResolveOfficerIdAsync(requested, ct) is not { } resolved)
+            return null;
+        return await _db.Officers.Where(o => o.Id == resolved).Select(o => o.Name).SingleAsync(ct);
+    }
+
+    private async Task<EntryDto?> CurrentEntryAsync(Guid entryId, CancellationToken ct) =>
+        (await _db.Entries.AsNoTracking().SingleOrDefaultAsync(x => x.Id == entryId, ct))?.ToDto();
 
     /// <summary>
     /// Failures that belong to the item's data and would recur on resend: class 22 (data

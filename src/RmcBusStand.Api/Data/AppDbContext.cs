@@ -20,6 +20,7 @@ public class AppDbContext : DbContext
     public DbSet<DailyBusSummary> DailyBusSummaries => Set<DailyBusSummary>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<RejectedItem> RejectedItems => Set<RejectedItem>();
+    public DbSet<AppliedOp> AppliedOps => Set<AppliedOp>();
 
     /// <summary>
     /// The one place provider and naming options are set; shared by Program,
@@ -36,6 +37,7 @@ public class AppDbContext : DbContext
         ConfigureDailyBusSummary(modelBuilder);
         ConfigureAuditLog(modelBuilder);
         ConfigureRejectedItems(modelBuilder);
+        ConfigureAppliedOps(modelBuilder);
     }
 
     private static void ConfigureAuth(ModelBuilder modelBuilder)
@@ -162,6 +164,18 @@ public class AppDbContext : DbContext
             b.Property(x => x.Payload).HasColumnType("jsonb");
             b.HasIndex(x => x.At).HasDatabaseName("ix_rejected_items_at");
             b.HasIndex(x => x.ItemId).HasDatabaseName("ix_rejected_items_item_id");
+        });
+    }
+
+    private static void ConfigureAppliedOps(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AppliedOp>(b =>
+        {
+            b.ToTable("applied_ops", t => t.HasCheckConstraint("ck_applied_ops_kind", "kind IN ('update', 'void')"));
+            b.HasKey(x => x.OpId);
+            b.Property(x => x.OpId).ValueGeneratedNever();
+            b.HasOne<Entry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => x.EntryId).HasDatabaseName("ix_applied_ops_entry_id");
         });
     }
 }

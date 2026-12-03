@@ -47,10 +47,6 @@ public sealed record OfficerPasswordRequest(string? NewPassword);
 
 public static class AdminMapping
 {
-    public static EntryDto ToDto(this Entry e) => new(
-        e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
-        e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason);
-
     public static BusDto ToDto(this Bus b) => new(b.Id, b.RegNo, (int)b.BusType, b.IsActive);
 
     public static AdminOfficerDto ToAdminDto(this Officer o) => new(o.Id, o.Name, o.IsActive);

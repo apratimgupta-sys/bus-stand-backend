@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using RmcBusStand.Api.Data.Entities;
 
 namespace RmcBusStand.Api.Sync;
 
@@ -13,7 +14,12 @@ public sealed record PushOfficer(Guid Id, string? Name, DateTimeOffset? CreatedA
 
 public sealed record PushBus(Guid Id, string? RegNo, int? BusType, DateTimeOffset? CreatedAt);
 
-/// <summary><c>Op</c> is <c>create</c>, <c>update</c> or <c>void</c>; the other fields apply per op.</summary>
+/// <summary>
+/// <c>Op</c> is <c>create</c>, <c>update</c> or <c>void</c>; the other fields apply per op.
+/// On create, <c>OfficerId</c> is the entry's officer. On update and void it is the officer on
+/// duty who made the change (optional, for the audit only), and <c>OpId</c> (the phone's outbox
+/// row id) is required: an op id already applied is a duplicate.
+/// </summary>
 public sealed record PushEntry(
     string? Op,
     Guid Id,
@@ -22,16 +28,19 @@ public sealed record PushEntry(
     int? Tickets,
     long? AmountPaise,
     DateTimeOffset? DeviceCreatedAt,
-    string? VoidReason);
+    string? VoidReason,
+    Guid? OpId = null);
 
 /// <summary>One result per pushed item, in request order (officers, then buses, then entries).</summary>
 public sealed record PushResponse(IReadOnlyList<ItemResult> Results);
 
+/// <summary><c>Entry</c> is the current server entry, sent with a rejected update or void when the entry exists.</summary>
 public sealed record ItemResult(
     Guid Id,
     string Status,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CanonicalId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Code)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Code,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EntryDto? Entry = null)
 {
     public const string AcceptedStatus = "accepted";
     public const string DuplicateStatus = "duplicate";
@@ -72,3 +81,10 @@ public sealed record EntryDto(
     DateTimeOffset DeviceCreatedAt,
     bool IsVoided,
     string? VoidReason);
+
+public static class EntryMapping
+{
+    public static EntryDto ToDto(this Entry e) => new(
+        e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
+        e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason);
+}

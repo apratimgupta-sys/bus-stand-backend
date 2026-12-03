@@ -22,6 +22,37 @@ namespace RmcBusStand.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.AppliedOp", b =>
+                {
+                    b.Property<Guid>("OpId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("op_id");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("at");
+
+                    b.Property<Guid>("EntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("entry_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("kind");
+
+                    b.HasKey("OpId")
+                        .HasName("pk_applied_ops");
+
+                    b.HasIndex("EntryId")
+                        .HasDatabaseName("ix_applied_ops_entry_id");
+
+                    b.ToTable("applied_ops", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_applied_ops_kind", "kind IN ('update', 'void')");
+                        });
+                });
+
             modelBuilder.Entity("RmcBusStand.Api.Data.Entities.AuditLog", b =>
                 {
                     b.Property<long>("Id")
@@ -497,6 +528,16 @@ namespace RmcBusStand.Api.Data.Migrations
                         {
                             t.HasCheckConstraint("ck_users_role", "role IN ('Officer', 'Admin')");
                         });
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.AppliedOp", b =>
+                {
+                    b.HasOne("RmcBusStand.Api.Data.Entities.Entry", null)
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_applied_ops_entries_entry_id");
                 });
 
             modelBuilder.Entity("RmcBusStand.Api.Data.Entities.BusAlias", b =>
