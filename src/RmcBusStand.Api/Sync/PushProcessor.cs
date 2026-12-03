@@ -1,7 +1,10 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Entries;
 
 namespace RmcBusStand.Api.Sync;
@@ -10,9 +13,10 @@ namespace RmcBusStand.Api.Sync;
 /// Applies one push in a single transaction: officers, then buses, then entries, each in its own
 /// savepoint so an item with bad data is rolled back alone and reported as rejected. Any other
 /// failure rolls back the whole push for the device to resend. Resends are safe: every item is
-/// keyed by its device-made id.
+/// keyed by its device-made id. Every rejected item is logged and stored in rejected_items
+/// (with the item as sent) inside the same transaction, as the server-side recovery trail.
 /// </summary>
-public sealed class PushProcessor
+public sealed partial class PushProcessor
 {
     public const int MaxItems = 500;
 
@@ -20,20 +24,28 @@ public sealed class PushProcessor
     private const int MaxRetries = 3;
 
     private const string Savepoint = "push_item";
+    private const string RejectSavepoint = "push_rejected";
     private const string Validation = "VALIDATION";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly AppDbContext _db;
     private readonly MasterWriter _masters;
     private readonly EntryWriter _entries;
+    private readonly IClock _clock;
     private readonly ILogger<PushProcessor> _logger;
 
-    public PushProcessor(AppDbContext db, MasterWriter masters, EntryWriter entries, ILogger<PushProcessor> logger)
+    public PushProcessor(AppDbContext db, MasterWriter masters, EntryWriter entries, IClock clock, ILogger<PushProcessor> logger)
     {
         _db = db;
         _masters = masters;
         _entries = entries;
+        _clock = clock;
         _logger = logger;
     }
+
+    /// <summary>One pushed item: what it is (for the rejection trail and logs) and the item as sent.</summary>
+    private sealed record PushItem(Guid Id, string Kind, string Op, object Payload);
 
     /// <summary>
     /// Returns one result per item in request order, or null when the push was rolled back and
@@ -53,13 +65,14 @@ public sealed class PushProcessor
                 var masterActor = new Actor(Role.Officer, deviceId, null);
 
                 foreach (var o in request.Officers ?? [])
-                    results.Add(await RunItemAsync(o.Id,
+                    results.Add(await RunItemAsync(new PushItem(o.Id, "officer", "create", o), deviceId,
                         () => _masters.CreateOfficerAsync(o.Id, o.Name, o.CreatedAt, masterActor, ct), ct));
                 foreach (var b in request.Buses ?? [])
-                    results.Add(await RunItemAsync(b.Id,
+                    results.Add(await RunItemAsync(new PushItem(b.Id, "bus", "create", b), deviceId,
                         () => _masters.CreateBusAsync(b.Id, b.RegNo, b.BusType, b.CreatedAt, masterActor, ct), ct));
                 foreach (var e in request.Entries ?? [])
-                    results.Add(await RunItemAsync(e.Id, () => ApplyEntryAsync(e, deviceId, ct), ct));
+                    results.Add(await RunItemAsync(new PushItem(e.Id, "entry", OpName(e.Op), e), deviceId,
+                        () => ApplyEntryAsync(e, deviceId, ct), ct));
 
                 await tx.CommitAsync(ct);
                 return new PushResponse(results);
@@ -85,7 +98,15 @@ public sealed class PushProcessor
     /// once so its lookup reports duplicate/merged; a second one aborts. Anything else propagates
     /// and aborts the whole push, so the phone never drops a record the server did not store.
     /// </summary>
-    private async Task<ItemResult> RunItemAsync(Guid id, Func<Task<ItemResult>> work, CancellationToken ct)
+    private async Task<ItemResult> RunItemAsync(PushItem item, string deviceId, Func<Task<ItemResult>> work, CancellationToken ct)
+    {
+        var result = await RunInSavepointAsync(item, deviceId, work, ct);
+        if (result.Status == ItemResult.RejectedStatus)
+            await RecordRejectedAsync(item, result.Code ?? Validation, deviceId, ct);
+        return result;
+    }
+
+    private async Task<ItemResult> RunInSavepointAsync(PushItem item, string deviceId, Func<Task<ItemResult>> work, CancellationToken ct)
     {
         var tx = _db.Database.CurrentTransaction!;
         for (var attempt = 0; ; attempt++)
@@ -105,8 +126,10 @@ public sealed class PushProcessor
                 if (pg.SqlState == PostgresErrorCodes.UniqueViolation)
                     continue;
 
-                _logger.LogWarning(ex, "Push item {ItemId} rejected by the database ({SqlState})", id, pg.SqlState);
-                return ItemResult.Rejected(id, Validation);
+                // No exception or values in the log: the item's data stays out of it.
+                _logger.LogWarning("Push item {ItemId} from {DeviceId} failed in the database with {SqlState}",
+                    item.Id, deviceId, pg.SqlState);
+                return ItemResult.Rejected(item.Id, Validation);
             }
             finally
             {
@@ -114,6 +137,53 @@ public sealed class PushProcessor
             }
         }
     }
+
+    /// <summary>
+    /// Logs the rejection (ids and code only, never names or amounts) and stores the item as sent
+    /// in rejected_items, in its own savepoint so a failure to store it never sinks the push.
+    /// </summary>
+    private async Task RecordRejectedAsync(PushItem item, string code, string deviceId, CancellationToken ct)
+    {
+        _logger.LogWarning("Push item rejected: device {DeviceId}, {Kind} {Op} {ItemId}, code {Code}",
+            deviceId, item.Kind, item.Op, item.Id, code);
+
+        var tx = _db.Database.CurrentTransaction!;
+        await tx.CreateSavepointAsync(RejectSavepoint, ct);
+        try
+        {
+            _db.RejectedItems.Add(new RejectedItem
+            {
+                ItemId = item.Id,
+                Kind = item.Kind,
+                Op = item.Op,
+                Code = code,
+                DeviceId = deviceId,
+                Payload = PayloadJson(item.Payload),
+                At = _clock.UtcNow.ToUniversalTime(),
+            });
+            await _db.SaveChangesAsync(ct);
+            await tx.ReleaseSavepointAsync(RejectSavepoint, ct);
+        }
+        catch (Exception ex) when (FindPostgres(ex) is { } pg && IsItemLevel(pg.SqlState, attempt: 1))
+        {
+            await tx.RollbackToSavepointAsync(RejectSavepoint, ct);
+            await tx.ReleaseSavepointAsync(RejectSavepoint, ct);
+            _logger.LogError("Could not store rejected push item {ItemId} from {DeviceId} ({SqlState})", item.Id, deviceId, pg.SqlState);
+        }
+        finally
+        {
+            _db.ChangeTracker.Clear();
+        }
+    }
+
+    /// <summary>jsonb cannot hold U+0000, so an escaped NUL in a string becomes U+FFFD.</summary>
+    private static string PayloadJson(object payload) =>
+        EscapedNul().Replace(JsonSerializer.Serialize(payload, payload.GetType(), Json), "$1\\uFFFD");
+
+    [GeneratedRegex(@"(?<!\\)((?:\\\\)*)\\u0000")]
+    private static partial Regex EscapedNul();
+
+    private static string OpName(string? op) => op is "create" or "update" or "void" ? op : "invalid";
 
     private async Task<ItemResult> ApplyEntryAsync(PushEntry e, string deviceId, CancellationToken ct)
     {

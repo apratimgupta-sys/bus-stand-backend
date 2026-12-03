@@ -230,6 +230,50 @@ public class AdminTests : IDisposable
     }
 
     [Fact]
+    public async Task Rejected_items_list_is_admin_only_newest_first_filtered_and_capped()
+    {
+        var t0 = new DateTimeOffset(2032, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        var (older, newer, outside) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+        await using (var db = _postgres.CreateDbContext())
+        {
+            db.RejectedItems.AddRange(
+                Rejected(older, "entry", "create", "VALIDATION", t0.AddHours(1), """{"tickets":-1}"""),
+                Rejected(newer, "entry", "update", "DAY_LOCKED", t0.AddHours(2), """{"tickets":5}"""),
+                Rejected(outside, "bus", "create", "VALIDATION", t0.AddDays(3), "{}"));
+            await db.SaveChangesAsync();
+        }
+
+        var response = await AdminGetAsync("/api/admin/rejected-items?from=2032-03-01T00:00:00Z&to=2032-03-01T12:00:00Z");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var rows = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.EnumerateArray().ToList();
+        Assert.Equal([newer, older], rows.Select(r => r.GetProperty("itemId").GetGuid()));
+        var first = rows[0];
+        Assert.Equal(("entry", "update", "DAY_LOCKED", "device-x"),
+            (first.GetProperty("kind").GetString(), first.GetProperty("op").GetString(), first.GetProperty("code").GetString(),
+                first.GetProperty("deviceId").GetString()));
+        Assert.Equal(5, first.GetProperty("payload").GetProperty("tickets").GetInt32());
+        Assert.Equal(t0.AddHours(2), first.GetProperty("at").GetDateTimeOffset());
+
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var t1 = new DateTimeOffset(2033, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            db.RejectedItems.AddRange(Enumerable.Range(0, 510).Select(i =>
+                Rejected(Guid.CreateVersion7(), "entry", "create", "VALIDATION", t1.AddMinutes(i), "{}")));
+            await db.SaveChangesAsync();
+        }
+        var capped = await AdminGetAsync("/api/admin/rejected-items?from=2033-01-01T00:00:00Z&to=2033-01-02T00:00:00Z");
+        Assert.Equal(500, JsonDocument.Parse(await capped.Content.ReadAsStringAsync()).RootElement.GetArrayLength());
+
+        var bad = await AdminGetAsync("/api/admin/rejected-items?to=soon");
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (bad.StatusCode, await CodeAsync(bad)));
+
+        var officer = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/admin/rejected-items");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", officer);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(request)).StatusCode);
+    }
+
+    [Fact]
     public async Task Renaming_bus_to_existing_reg_key_returns_409_CONFLICT()
     {
         var (busA, _) = await SeedMastersAsync();
@@ -456,6 +500,11 @@ public class AdminTests : IDisposable
     {
         Entity = entity, EntityId = entityId, Action = action, Reason = reason, At = at,
         OldValues = oldValues, NewValues = newValues, ActorRole = "Admin",
+    };
+
+    private static RejectedItem Rejected(Guid itemId, string kind, string op, string code, DateTimeOffset at, string payload) => new()
+    {
+        ItemId = itemId, Kind = kind, Op = op, Code = code, DeviceId = "device-x", Payload = payload, At = at,
     };
 
     private async Task<(Guid Bus, Guid Officer)> SeedMastersAsync(BusType busType = BusType.Interstate)

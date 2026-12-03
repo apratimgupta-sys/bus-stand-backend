@@ -27,6 +27,16 @@ public sealed record AuditRow(
     string? DeviceId,
     DateTimeOffset At);
 
+public sealed record RejectedItemRow(
+    long Id,
+    Guid ItemId,
+    string Kind,
+    string Op,
+    string Code,
+    string DeviceId,
+    JsonElement Payload,
+    DateTimeOffset At);
+
 public sealed record UpdateBusRequest(string? RegNo, int? BusType, bool? IsActive);
 
 public sealed record AdminOfficerDto(Guid Id, string Name, bool IsActive);

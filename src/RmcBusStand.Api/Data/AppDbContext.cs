@@ -19,6 +19,7 @@ public class AppDbContext : DbContext
     public DbSet<Entry> Entries => Set<Entry>();
     public DbSet<DailyBusSummary> DailyBusSummaries => Set<DailyBusSummary>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<RejectedItem> RejectedItems => Set<RejectedItem>();
 
     /// <summary>
     /// The one place provider and naming options are set; shared by Program,
@@ -34,6 +35,7 @@ public class AppDbContext : DbContext
         ConfigureEntries(modelBuilder);
         ConfigureDailyBusSummary(modelBuilder);
         ConfigureAuditLog(modelBuilder);
+        ConfigureRejectedItems(modelBuilder);
     }
 
     private static void ConfigureAuth(ModelBuilder modelBuilder)
@@ -147,6 +149,19 @@ public class AppDbContext : DbContext
             b.Property(x => x.NewValues).HasColumnType("jsonb");
             b.HasIndex(x => new { x.Entity, x.EntityId }).HasDatabaseName("ix_audit_log_entity_entity_id");
             b.HasIndex(x => x.At).HasDatabaseName("ix_audit_log_at");
+        });
+    }
+
+    private static void ConfigureRejectedItems(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<RejectedItem>(b =>
+        {
+            b.ToTable("rejected_items");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).UseSerialColumn();
+            b.Property(x => x.Payload).HasColumnType("jsonb");
+            b.HasIndex(x => x.At).HasDatabaseName("ix_rejected_items_at");
+            b.HasIndex(x => x.ItemId).HasDatabaseName("ix_rejected_items_item_id");
         });
     }
 }

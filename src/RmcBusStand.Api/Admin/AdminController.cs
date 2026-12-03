@@ -17,6 +17,7 @@ namespace RmcBusStand.Api.Admin;
 public sealed class AdminController : ControllerBase
 {
     public const int MaxAuditRows = 500;
+    public const int MaxRejectedRows = 500;
 
     private static readonly Actor AdminActor = new(Role.Admin, null, null);
 
@@ -97,6 +98,26 @@ public sealed class AdminController : ControllerBase
         return Ok(rows.Select(a => new AuditRow(
             a.Id, a.Entity, a.EntityId, a.Action, ParseJson(a.OldValues), ParseJson(a.NewValues), a.Reason,
             a.ActorRole, a.OfficerName, a.DeviceId, a.At)));
+    }
+
+    /// <summary>
+    /// Push items the server rejected, with each item as the phone sent it. <c>from</c> and
+    /// <c>to</c> as for the audit query. Newest first, at most 500 rows.
+    /// </summary>
+    [HttpGet("rejected-items")]
+    public async Task<IActionResult> RejectedItems([FromQuery] string? from, [FromQuery] string? to, CancellationToken ct)
+    {
+        if (!TryParseTimestamp(from, out var fromAt) || !TryParseTimestamp(to, out var toAt))
+            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps.");
+
+        var query = _db.RejectedItems.AsNoTracking().AsQueryable();
+        if (fromAt is { } f)
+            query = query.Where(r => r.At >= f);
+        if (toAt is { } t)
+            query = query.Where(r => r.At <= t);
+
+        var rows = await query.OrderByDescending(r => r.At).ThenByDescending(r => r.Id).Take(MaxRejectedRows).ToListAsync(ct);
+        return Ok(rows.Select(r => new RejectedItemRow(r.Id, r.ItemId, r.Kind, r.Op, r.Code, r.DeviceId, ParseJson(r.Payload), r.At)));
     }
 
     [HttpGet("buses")]

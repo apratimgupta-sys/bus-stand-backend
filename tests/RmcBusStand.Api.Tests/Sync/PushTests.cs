@@ -7,10 +7,12 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
 using RmcBusStand.Api.Domain;
+using RmcBusStand.Api.Sync;
 using RmcBusStand.Api.Tests.Infrastructure;
 using Xunit;
 
@@ -459,6 +461,62 @@ public class PushTests : IDisposable
         Assert.False(await db.AuditLogs.AnyAsync(a => a.EntityId == officerId || a.EntityId == busId || a.EntityId == good));
     }
 
+    [Fact]
+    public async Task Rejected_items_are_stored_with_the_item_as_sent_and_logged_without_names_or_amounts()
+    {
+        var suffix = Suffix();
+        var (blankOfficer, badBus, officerId, busId, badEntry, goodEntry, unknownEntry) =
+            (NewId(), NewId(), NewId(), NewId(), NewId(), NewId(), NewId());
+        var logger = new CapturingLogger<PushProcessor>();
+        await using var logged = _factory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.AddSingleton<ILogger<PushProcessor>>(logger)));
+        using var client = logged.CreateClient();
+        _officerToken = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+        var officerName = $"Harish {suffix}";
+        var regNo = $"JH14{suffix}";
+
+        var response = await PushRawAsync(Payload(
+            officers: [Officer(blankOfficer, "   "), Officer(officerId, officerName)],
+            buses: [Bus(badBus, regNo, busType: 7), Bus(busId, regNo)],
+            entries:
+            [
+                Create(badEntry, busId, officerId, tickets: -3, amountPaise: 987_654),
+                Create(goodEntry, busId, officerId),
+                new { op = "void", id = unknownEntry, voidReason = "gone" },
+            ]), client: client);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = _postgres.CreateDbContext();
+        var rows = await db.RejectedItems.AsNoTracking()
+            .Where(r => new[] { blankOfficer, badBus, badEntry, unknownEntry, officerId, busId, goodEntry }.Contains(r.ItemId))
+            .OrderBy(r => r.Id).ToListAsync();
+        Assert.Equal(
+            [
+                (blankOfficer, "officer", "create", "VALIDATION", "device-1"),
+                (badBus, "bus", "create", "VALIDATION", "device-1"),
+                (badEntry, "entry", "create", "VALIDATION", "device-1"),
+                (unknownEntry, "entry", "void", "NOT_FOUND", "device-1"),
+            ],
+            rows.Select(r => (r.ItemId, r.Kind, r.Op, r.Code, r.DeviceId)));
+        Assert.All(rows, r => Assert.Equal(_factory.Clock.UtcNow, r.At));
+        using (var payload = JsonDocument.Parse(rows[2].Payload))
+        {
+            Assert.Equal(-3, payload.RootElement.GetProperty("tickets").GetInt32());
+            Assert.Equal(987_654, payload.RootElement.GetProperty("amountPaise").GetInt64());
+            Assert.Equal(busId, payload.RootElement.GetProperty("busId").GetGuid());
+        }
+        using (var payload = JsonDocument.Parse(rows[1].Payload))
+            Assert.Equal(7, payload.RootElement.GetProperty("busType").GetInt32());
+
+        var warnings = logger.Lines.Where(l => l.Level == LogLevel.Warning).ToList();
+        foreach (var (id, op, code) in new[] { (blankOfficer, "create", "VALIDATION"), (badBus, "create", "VALIDATION"),
+                     (badEntry, "create", "VALIDATION"), (unknownEntry, "void", "NOT_FOUND") })
+            Assert.Contains(warnings, l => Equals(l.Values.GetValueOrDefault("ItemId"), id)
+                && Equals(l.Values.GetValueOrDefault("Op"), op) && Equals(l.Values.GetValueOrDefault("Code"), code)
+                && Equals(l.Values.GetValueOrDefault("DeviceId"), "device-1"));
+        Assert.DoesNotContain(logger.Lines, l => l.Message.Contains(regNo) || l.Message.Contains(officerName) || l.Message.Contains("987654"));
+    }
+
     // ---- helpers ----
 
     private static Guid NewId() => Guid.CreateVersion7();
@@ -487,12 +545,12 @@ public class PushTests : IDisposable
         return (await response.Content.ReadFromJsonAsync<Tokens>(Json))!.AccessToken;
     }
 
-    private async Task<HttpResponseMessage> PushRawAsync(object payload, string? token = null)
+    private async Task<HttpResponseMessage> PushRawAsync(object payload, string? token = null, HttpClient? client = null)
     {
         token ??= _officerToken ??= await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/sync/push") { Content = JsonContent.Create(payload) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await _client.SendAsync(request);
+        return await (client ?? _client).SendAsync(request);
     }
 
     private async Task<List<Result>> PushAsync(object payload)
