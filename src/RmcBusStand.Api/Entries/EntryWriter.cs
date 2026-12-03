@@ -1,0 +1,208 @@
+using Microsoft.EntityFrameworkCore;
+using RmcBusStand.Api.Audit;
+using RmcBusStand.Api.Data;
+using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
+
+namespace RmcBusStand.Api.Entries;
+
+/// <summary>
+/// The only code path that creates, edits or voids entries. Each call writes the entry, its
+/// audit row and the affected daily_bus_summary rows in one transaction: the caller's when one
+/// is open (never committed here), otherwise its own. Rejections are decided before anything is
+/// changed, so a rejected call leaves no pending changes on the DbContext.
+/// </summary>
+public sealed class EntryWriter
+{
+    private const string EntityName = "Entry";
+
+    private static readonly WriteResult Validation = WriteResult.Rejected("VALIDATION");
+    private static readonly WriteResult NotFound = WriteResult.Rejected("NOT_FOUND");
+    private static readonly WriteResult DayLocked = WriteResult.Rejected("DAY_LOCKED");
+
+    private readonly AppDbContext _db;
+    private readonly IClock _clock;
+    private readonly AuditWriter _audit;
+    private readonly SummaryUpdater _summary;
+
+    public EntryWriter(AppDbContext db, IClock clock, AuditWriter audit, SummaryUpdater summary)
+    {
+        _db = db;
+        _clock = clock;
+        _audit = audit;
+        _summary = summary;
+    }
+
+    private DateTimeOffset Now => _clock.UtcNow.ToUniversalTime();
+
+    public Task<WriteResult> CreateAsync(EntryCreate command, Actor actor, CancellationToken ct) =>
+        InTransactionAsync(async () =>
+        {
+            if (await _db.Entries.AnyAsync(e => e.Id == command.Id, ct))
+                return WriteResult.Duplicate;
+            if (command.Tickets < 0 || command.AmountPaise < 0)
+                return Validation;
+
+            var bus = await _db.Buses.AsNoTracking().SingleOrDefaultAsync(b => b.Id == command.BusId, ct);
+            var officer = await _db.Officers.AsNoTracking().SingleOrDefaultAsync(o => o.Id == command.OfficerId, ct);
+            if (bus is null || officer is null)
+                return Validation;
+
+            var now = Now;
+            var (businessDate, clockSuspect) = BusinessDate.Resolve(command.DeviceCreatedAt, now);
+            var entry = new Entry
+            {
+                Id = command.Id,
+                BusId = bus.Id,
+                OfficerId = officer.Id,
+                RegNoSnapshot = bus.RegNo,
+                BusTypeSnapshot = bus.BusType,
+                OfficerNameSnapshot = officer.Name,
+                Tickets = command.Tickets,
+                Amount = command.AmountPaise / 100m,
+                BusinessDate = businessDate,
+                DeviceCreatedAt = command.DeviceCreatedAt.ToUniversalTime(),
+                ServerReceivedAt = now,
+                DeviceId = command.DeviceId,
+                ClockSuspect = clockSuspect,
+                UpdatedAt = now,
+            };
+            _db.Entries.Add(entry);
+            _audit.Add(EntityName, entry.Id, "Create", null, new
+            {
+                busId = entry.BusId,
+                officerId = entry.OfficerId,
+                regNoSnapshot = entry.RegNoSnapshot,
+                busTypeSnapshot = entry.BusTypeSnapshot,
+                officerNameSnapshot = entry.OfficerNameSnapshot,
+                tickets = entry.Tickets,
+                amountPaise = command.AmountPaise,
+                businessDate = entry.BusinessDate,
+                deviceCreatedAt = entry.DeviceCreatedAt,
+                deviceId = entry.DeviceId,
+                clockSuspect = entry.ClockSuspect,
+            }, actor, null);
+
+            await _db.SaveChangesAsync(ct);
+            await _summary.RecomputeAsync([(entry.BusinessDate, entry.BusId)], ct);
+            return WriteResult.Accepted;
+        }, ct);
+
+    /// <param name="reason">Required (non-blank) for Admin; optional for Officer.</param>
+    public Task<WriteResult> UpdateAsync(Guid id, EntryChange change, Actor actor, string? reason, CancellationToken ct) =>
+        InTransactionAsync(async () =>
+        {
+            var entry = await LoadForUpdateAsync(id, ct);
+            if (entry is null)
+                return NotFound;
+            if (change.Tickets < 0 || change.AmountPaise < 0)
+                return Validation;
+            if (actor.Role == Role.Admin && string.IsNullOrWhiteSpace(reason))
+                return Validation;
+            if (entry.IsVoided)
+                return Validation;
+            if (IsDayLocked(entry, actor))
+                return DayLocked;
+
+            Bus? newBus = null;
+            if (change.BusId is { } busId && busId != entry.BusId)
+            {
+                newBus = await _db.Buses.AsNoTracking().SingleOrDefaultAsync(b => b.Id == busId, ct);
+                if (newBus is null)
+                    return Validation;
+            }
+
+            var oldValues = new Dictionary<string, object?>();
+            var newValues = new Dictionary<string, object?>();
+            void Changed(string field, object? before, object? after)
+            {
+                if (Equals(before, after))
+                    return;
+                oldValues[field] = before;
+                newValues[field] = after;
+            }
+
+            if (newBus is not null)
+            {
+                Changed("busId", entry.BusId, newBus.Id);
+                Changed("regNoSnapshot", entry.RegNoSnapshot, newBus.RegNo);
+                Changed("busTypeSnapshot", entry.BusTypeSnapshot, newBus.BusType);
+            }
+            if (change.Tickets is { } tickets)
+                Changed("tickets", entry.Tickets, tickets);
+            if (change.AmountPaise is { } amountPaise)
+                Changed("amountPaise", ToPaise(entry.Amount), amountPaise);
+
+            if (newValues.Count == 0)
+                return WriteResult.Accepted;
+
+            var oldRow = (entry.BusinessDate, entry.BusId);
+            if (newBus is not null)
+            {
+                entry.BusId = newBus.Id;
+                entry.RegNoSnapshot = newBus.RegNo;
+                entry.BusTypeSnapshot = newBus.BusType;
+            }
+            if (change.Tickets is { } t)
+                entry.Tickets = t;
+            if (change.AmountPaise is { } p)
+                entry.Amount = p / 100m;
+            entry.UpdatedAt = Now;
+
+            var action = actor.Role == Role.Admin ? "AdminUpdate" : "Update";
+            _audit.Add(EntityName, entry.Id, action, oldValues, newValues, actor, NullIfBlank(reason));
+
+            await _db.SaveChangesAsync(ct);
+            await _summary.RecomputeAsync([oldRow, (entry.BusinessDate, entry.BusId)], ct);
+            return WriteResult.Accepted;
+        }, ct);
+
+    public Task<WriteResult> VoidAsync(Guid id, string reason, Actor actor, CancellationToken ct) =>
+        InTransactionAsync(async () =>
+        {
+            var entry = await LoadForUpdateAsync(id, ct);
+            if (entry is null)
+                return NotFound;
+            if (string.IsNullOrWhiteSpace(reason) || entry.IsVoided)
+                return Validation;
+            if (IsDayLocked(entry, actor))
+                return DayLocked;
+
+            entry.IsVoided = true;
+            entry.VoidReason = reason;
+            entry.UpdatedAt = Now;
+
+            var action = actor.Role == Role.Admin ? "AdminVoid" : "Void";
+            _audit.Add(EntityName, entry.Id, action, new { isVoided = false }, new { isVoided = true }, actor, reason);
+
+            await _db.SaveChangesAsync(ct);
+            await _summary.RecomputeAsync([(entry.BusinessDate, entry.BusId)], ct);
+            return WriteResult.Accepted;
+        }, ct);
+
+    /// <summary>Row lock so concurrent edits/voids of one entry run one after the other.</summary>
+    private Task<Entry?> LoadForUpdateAsync(Guid id, CancellationToken ct) =>
+        _db.Entries.FromSql($"SELECT * FROM entries WHERE id = {id} FOR UPDATE").SingleOrDefaultAsync(ct);
+
+    /// <summary>The counter may change only today's entries (IST, server clock); Admin may change any day.</summary>
+    private bool IsDayLocked(Entry entry, Actor actor) =>
+        actor.Role != Role.Admin && entry.BusinessDate != BusinessDate.FromUtc(Now);
+
+    private async Task<WriteResult> InTransactionAsync(Func<Task<WriteResult>> work, CancellationToken ct)
+    {
+        if (_db.Database.CurrentTransaction is not null)
+            return await work();
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var result = await work();
+        if (result.Status == WriteStatus.Accepted)
+            await tx.CommitAsync(ct);
+        else
+            await tx.RollbackAsync(ct);
+        return result;
+    }
+
+    private static long ToPaise(decimal amount) => (long)(amount * 100m);
+
+    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+}

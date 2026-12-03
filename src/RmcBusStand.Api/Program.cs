@@ -1,6 +1,8 @@
+using RmcBusStand.Api.Audit;
 using RmcBusStand.Api.Auth;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Domain;
+using RmcBusStand.Api.Entries;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,6 +12,9 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     AppDbContext.Configure(options, builder.Configuration.GetConnectionString("Default")));
 
 builder.Services.AddBusStandAuth(builder.Configuration);
+builder.Services.AddScoped<AuditWriter>();
+builder.Services.AddScoped<SummaryUpdater>();
+builder.Services.AddScoped<EntryWriter>();
 
 var app = builder.Build();
 
