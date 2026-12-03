@@ -10,7 +10,9 @@ namespace RmcBusStand.Api.Entries;
 /// The only code path that creates, edits or voids entries. Each call writes the entry, its
 /// audit row and the affected daily_bus_summary rows in one transaction: the caller's when one
 /// is open (never committed here), otherwise its own. Rejections are decided before anything is
-/// changed, so a rejected call leaves no pending changes on the DbContext.
+/// changed, so a rejected call leaves no pending changes on the DbContext. Resends are
+/// Duplicate with no write: a create whose id exists, a void of a voided entry, and an update
+/// whose requested values are already current (checked before the day lock).
 /// </summary>
 public sealed class EntryWriter
 {
@@ -103,6 +105,9 @@ public sealed class EntryWriter
                 return Validation;
             if (actor.Role == Role.Admin && string.IsNullOrWhiteSpace(reason))
                 return Validation;
+            // A resend of an applied update: same values, nothing to do, whatever the day or state.
+            if (IsNoOp(entry, change))
+                return WriteResult.Duplicate;
             if (entry.IsVoided)
                 return Validation;
             if (IsDayLocked(entry, actor))
@@ -137,8 +142,6 @@ public sealed class EntryWriter
             if (change.AmountPaise is { } amountPaise)
                 Changed("amountPaise", ToPaise(entry.Amount), amountPaise);
 
-            if (newValues.Count == 0)
-                return WriteResult.Accepted;
 
             var oldRow = (entry.BusinessDate, entry.BusId);
             if (newBus is not null)
@@ -167,8 +170,11 @@ public sealed class EntryWriter
             var entry = await LoadForUpdateAsync(id, ct);
             if (entry is null)
                 return NotFound;
-            if (string.IsNullOrWhiteSpace(reason) || entry.IsVoided)
+            if (string.IsNullOrWhiteSpace(reason))
                 return Validation;
+            // A resend of an applied void: nothing to do, whatever the day.
+            if (entry.IsVoided)
+                return WriteResult.Duplicate;
             if (IsDayLocked(entry, actor))
                 return DayLocked;
 
@@ -205,6 +211,12 @@ public sealed class EntryWriter
             await tx.RollbackAsync(ct);
         return result;
     }
+
+    /// <summary>True when every requested field already has the requested value.</summary>
+    private static bool IsNoOp(Entry entry, EntryChange change) =>
+        (change.BusId is null || change.BusId == entry.BusId)
+        && (change.Tickets is null || change.Tickets == entry.Tickets)
+        && (change.AmountPaise is null || change.AmountPaise == ToPaise(entry.Amount));
 
     private static bool InBounds(int? tickets, long? amountPaise) =>
         (tickets is null or (>= 0 and <= MaxTickets)) && (amountPaise is null or (>= 0 and <= MaxAmountPaise));

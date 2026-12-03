@@ -1,9 +1,14 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
 using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Tests.Infrastructure;
@@ -384,6 +389,76 @@ public class PushTests : IDisposable
         Assert.Equal((2, 5, 2, 5), (s1.EntryCount, s1.TicketsTotal, s2.EntryCount, s2.TicketsTotal));
     }
 
+    [Fact]
+    public async Task Same_update_and_void_pushed_twice_returns_duplicate_and_adds_no_audit()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, updated, voided) = (NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Naresh {suffix}")],
+            buses: [Bus(busId, $"JH11{suffix}")],
+            entries: [Create(updated, busId, officerId, tickets: 42, amountPaise: 1_260_000), Create(voided, busId, officerId)]));
+        var payload = Payload(entries: [Update(updated, busId: busId, tickets: 40, amountPaise: 1_200_000), Void(voided, "Entered twice")]);
+        Assert.Equal(["accepted", "accepted"], (await PushAsync(payload)).Select(r => r.Status));
+        var before = await CountsAsync();
+
+        var again = await PushAsync(payload);
+
+        Assert.Equal([new Result(updated, "duplicate", null, null), new Result(voided, "duplicate", null, null)], again);
+        Assert.Equal(before, await CountsAsync());
+    }
+
+    [Fact]
+    public async Task Resent_update_and_void_after_midnight_return_duplicate_not_DAY_LOCKED()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, updated, voided) = (NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Lalit {suffix}")],
+            buses: [Bus(busId, $"JH12{suffix}")],
+            entries: [Create(updated, busId, officerId, tickets: 42, amountPaise: 1_260_000), Create(voided, busId, officerId)]));
+        var payload = Payload(entries: [Update(updated, busId: null, tickets: 40, amountPaise: 1_200_000), Void(voided, "Entered twice")]);
+        Assert.Equal(["accepted", "accepted"], (await PushAsync(payload)).Select(r => r.Status));
+
+        // 2026-12-04 00:30 IST: the entries now belong to yesterday.
+        _factory.Clock.UtcNow = new DateTimeOffset(2026, 12, 3, 19, 0, 0, TimeSpan.Zero);
+        _officerToken = null;
+        var again = await PushAsync(payload);
+
+        Assert.Equal([new Result(updated, "duplicate", null, null), new Result(voided, "duplicate", null, null)], again);
+        var changed = await PushAsync(Payload(entries: [Update(updated, busId: null, tickets: 39, amountPaise: null)]));
+        Assert.Equal([new Result(updated, "rejected", null, "DAY_LOCKED")], changed);
+    }
+
+    [Fact]
+    public async Task Unexpected_error_on_one_item_aborts_the_push_with_503_RETRY_and_persists_nothing()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, good, faulty) = (NewId(), NewId(), NewId(), NewId());
+        await using var faulted = _factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(new FaultOnParameter(faulty)))));
+        using var client = faulted.CreateClient();
+        _officerToken = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/sync/push")
+        {
+            Content = JsonContent.Create(Payload(
+                officers: [Officer(officerId, $"Girish {suffix}")],
+                buses: [Bus(busId, $"JH13{suffix}")],
+                entries: [Create(good, busId, officerId), Create(faulty, busId, officerId)])),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _officerToken);
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("RETRY", await CodeOf(response));
+        await using var db = _postgres.CreateDbContext();
+        Assert.False(await db.Officers.AnyAsync(o => o.Id == officerId));
+        Assert.False(await db.Buses.AnyAsync(b => b.Id == busId));
+        Assert.False(await db.Entries.AnyAsync(e => e.Id == good || e.Id == faulty));
+        Assert.False(await db.AuditLogs.AnyAsync(a => a.EntityId == officerId || a.EntityId == busId || a.EntityId == good));
+    }
+
     // ---- helpers ----
 
     private static Guid NewId() => Guid.CreateVersion7();
@@ -474,6 +549,22 @@ public class PushTests : IDisposable
         return (await db.Buses.CountAsync(), await db.Officers.CountAsync(), await db.Entries.CountAsync(),
             await db.BusAliases.CountAsync(), await db.OfficerAliases.CountAsync(), await db.AuditLogs.CountAsync(),
             await db.DailyBusSummaries.CountAsync());
+    }
+
+    /// <summary>Throws a non-Postgres exception for any command that carries the given id as a parameter.</summary>
+    private sealed class FaultOnParameter(Guid id) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default) =>
+            Carries(command) ? throw new InvalidOperationException("injected fault") : base.ReaderExecutingAsync(command, eventData, result, ct);
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken ct = default) =>
+            Carries(command) ? throw new InvalidOperationException("injected fault") : base.NonQueryExecutingAsync(command, eventData, result, ct);
+
+        private bool Carries(DbCommand command) =>
+            command.CommandText.Contains("INSERT INTO entries", StringComparison.OrdinalIgnoreCase)
+            && command.Parameters.Cast<DbParameter>().Any(p => p.Value is Guid g && g == id);
     }
 
     private static async Task<string?> CodeOf(HttpResponseMessage response)

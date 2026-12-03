@@ -8,8 +8,9 @@ namespace RmcBusStand.Api.Sync;
 
 /// <summary>
 /// Applies one push in a single transaction: officers, then buses, then entries, each in its own
-/// savepoint so a failing item is rolled back alone and reported as rejected. Resends are safe:
-/// every item is keyed by its device-made id.
+/// savepoint so an item with bad data is rolled back alone and reported as rejected. Any other
+/// failure rolls back the whole push for the device to resend. Resends are safe: every item is
+/// keyed by its device-made id.
 /// </summary>
 public sealed class PushProcessor
 {
@@ -35,8 +36,10 @@ public sealed class PushProcessor
     }
 
     /// <summary>
-    /// Returns one result per item in request order, or null when the transaction still hit a
-    /// deadlock or serialization failure after <see cref="MaxRetries"/> retries.
+    /// Returns one result per item in request order, or null when the push was rolled back and
+    /// must be resent: a deadlock or serialization failure persisted after
+    /// <see cref="MaxRetries"/> retries, or an item failed in a way that is not a property of its
+    /// data (timeout, lost connection, server bug). The phone keeps its outbox on null (503).
     /// </summary>
     public async Task<PushResponse?> ProcessAsync(PushRequest request, string deviceId, CancellationToken ct)
     {
@@ -66,15 +69,21 @@ public sealed class PushProcessor
                 _logger.LogWarning(ex, "Push from {DeviceId} hit {SqlState} (attempt {Attempt}); retrying the transaction",
                     deviceId, FindPostgres(ex)?.SqlState, attempt + 1);
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Push from {DeviceId} aborted and rolled back; the device must resend", deviceId);
+                return null;
+            }
         }
         return null;
     }
 
     /// <summary>
-    /// Runs one item in a savepoint. On failure the savepoint is rolled back and the tracker
-    /// cleared; a unique violation (a concurrent resend got there first) re-runs the item once so
-    /// its lookup reports duplicate/merged. Deadlocks and serialization failures propagate so the
-    /// whole transaction is retried.
+    /// Runs one item in a savepoint. Only deterministic failures become <c>rejected</c>: the
+    /// writers' own rejections, and Postgres data exceptions (class 22) or constraint violations
+    /// (class 23). A unique violation (a concurrent resend got there first) re-runs the item
+    /// once so its lookup reports duplicate/merged; a second one aborts. Anything else propagates
+    /// and aborts the whole push, so the phone never drops a record the server did not store.
     /// </summary>
     private async Task<ItemResult> RunItemAsync(Guid id, Func<Task<ItemResult>> work, CancellationToken ct)
     {
@@ -88,15 +97,15 @@ public sealed class PushProcessor
                 await tx.ReleaseSavepointAsync(Savepoint, ct);
                 return result;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && !IsRetryable(ex))
+            catch (Exception ex) when (FindPostgres(ex) is { } pg && IsItemLevel(pg.SqlState, attempt))
             {
                 // ROLLBACK TO keeps the savepoint; release it so failed items don't nest subtransactions.
                 await tx.RollbackToSavepointAsync(Savepoint, ct);
                 await tx.ReleaseSavepointAsync(Savepoint, ct);
-                if (attempt == 0 && FindPostgres(ex)?.SqlState == PostgresErrorCodes.UniqueViolation)
+                if (pg.SqlState == PostgresErrorCodes.UniqueViolation)
                     continue;
 
-                _logger.LogError(ex, "Push item {ItemId} failed; rejected", id);
+                _logger.LogWarning(ex, "Push item {ItemId} rejected by the database ({SqlState})", id, pg.SqlState);
                 return ItemResult.Rejected(id, Validation);
             }
             finally
@@ -157,6 +166,16 @@ public sealed class PushProcessor
 
     private Task<string?> EntryOfficerNameAsync(Guid entryId, CancellationToken ct) =>
         _db.Entries.Where(x => x.Id == entryId).Select(x => (string?)x.OfficerNameSnapshot).SingleOrDefaultAsync(ct);
+
+    /// <summary>
+    /// Failures that belong to the item's data and would recur on resend: class 22 (data
+    /// exception) and class 23 (constraint violation). A unique violation counts only on the
+    /// first run; the re-run then sees the committed row.
+    /// </summary>
+    private static bool IsItemLevel(string sqlState, int attempt) =>
+        sqlState == PostgresErrorCodes.UniqueViolation
+            ? attempt == 0
+            : sqlState.StartsWith("22", StringComparison.Ordinal) || sqlState.StartsWith("23", StringComparison.Ordinal);
 
     private static bool IsRetryable(Exception ex) =>
         FindPostgres(ex)?.SqlState is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.SerializationFailure;

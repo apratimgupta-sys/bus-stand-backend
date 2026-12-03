@@ -290,8 +290,46 @@ public class EntryWriterTests
         Assert.Equal(WriteResult.Rejected("VALIDATION"),
             await UpdateAsync(command.Id, new EntryChange(null, 40, null), OfficerActor, null));
         Assert.Equal(WriteResult.Rejected("VALIDATION"),
-            await VoidAsync(command.Id, "again", AdminActor));
+            await UpdateAsync(command.Id, new EntryChange(null, 40, null), AdminActor, "fix"));
         Assert.Equal(42, (await EntryAsync(command.Id)).Tickets);
+    }
+
+    [Fact]
+    public async Task Void_of_already_voided_entry_returns_Duplicate_without_audit_even_when_day_locked()
+    {
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: _clock.UtcNow.AddDays(-1));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+        Assert.Equal(WriteResult.Accepted, await VoidAsync(command.Id, "Entered twice", AdminActor));
+        var auditBefore = (await AuditAsync(command.Id)).Count;
+
+        Assert.Equal(WriteResult.Duplicate, await VoidAsync(command.Id, "Entered twice", OfficerActor));
+        Assert.Equal(WriteResult.Duplicate, await VoidAsync(command.Id, "again", AdminActor));
+
+        var entry = await EntryAsync(command.Id);
+        Assert.Equal((true, "Entered twice"), (entry.IsVoided, entry.VoidReason));
+        Assert.Equal(auditBefore, (await AuditAsync(command.Id)).Count);
+    }
+
+    [Fact]
+    public async Task Update_with_values_equal_to_current_returns_Duplicate_without_audit_even_when_day_locked_or_voided()
+    {
+        var (bus, officer) = await SeedAsync();
+        var locked = NewCreate(bus, officer, tickets: 42, amountPaise: 1_260_000, deviceCreatedAt: _clock.UtcNow.AddDays(-1));
+        var voided = NewCreate(bus, officer, tickets: 7, amountPaise: 21_000);
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(locked));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(voided));
+        Assert.Equal(WriteResult.Accepted, await VoidAsync(voided.Id, "Entered twice", OfficerActor));
+
+        Assert.Equal(WriteResult.Duplicate,
+            await UpdateAsync(locked.Id, new EntryChange(bus.Id, 42, 1_260_000), OfficerActor, null));
+        Assert.Equal(WriteResult.Duplicate,
+            await UpdateAsync(locked.Id, new EntryChange(null, 42, null), AdminActor, "same"));
+        Assert.Equal(WriteResult.Duplicate,
+            await UpdateAsync(voided.Id, new EntryChange(null, 7, 21_000), OfficerActor, null));
+
+        Assert.DoesNotContain(await AuditAsync(locked.Id), a => a.Action != "Create");
+        Assert.DoesNotContain(await AuditAsync(voided.Id), a => a.Action is "Update" or "AdminUpdate");
     }
 
     [Fact]
