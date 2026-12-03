@@ -4,11 +4,25 @@ using RmcBusStand.Api.Auth;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Entries;
+using RmcBusStand.Api.Infrastructure;
+using Serilog;
+using Serilog.Formatting.Compact;
 using RmcBusStand.Api.Sync;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Host.UseSerilog((context, services, logger) =>
+{
+    logger.ReadFrom.Configuration(context.Configuration).Enrich.FromLogContext();
+    // Tests keep a quiet console; every real environment logs compact JSON.
+    if (!context.HostingEnvironment.IsEnvironment("Testing"))
+        logger.WriteTo.Console(new RenderedCompactJsonFormatter());
+});
+
 builder.Services.AddControllers();
+builder.Services.AddBusStandErrors();
+builder.Services.AddBusStandHealth();
+builder.Services.AddBusStandForwardedHeaders(builder.Configuration);
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddDbContext<AppDbContext>(options =>
     AppDbContext.Configure(options, builder.Configuration.GetConnectionString("Default")));
@@ -24,9 +38,13 @@ builder.Services.AddScoped<MasterAdmin>();
 
 var app = builder.Build();
 
+app.UseBusStandForwardedHeaders(app.Configuration);
+app.UseExceptionHandler();
+app.UseSerilogRequestLogging();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapBusStandHealth();
 
 app.Run();
 

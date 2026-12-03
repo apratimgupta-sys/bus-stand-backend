@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+**/TestResults/
+**/.vs/
+**/*.user
+.config/
+.git/
+.gitignore
+Dockerfile
+.dockerignore
+docker-compose.yml
+README.md
+tests/**/*.cs

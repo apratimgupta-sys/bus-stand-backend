@@ -13,7 +13,7 @@ public sealed class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<App
 
     public AppDbContext CreateDbContext(string[] args)
     {
-        var connectionString = Environment.GetEnvironmentVariable("TEST_PG_CONNECTION");
+        var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__Default");
         var options = new DbContextOptionsBuilder<AppDbContext>();
         AppDbContext.Configure(options, string.IsNullOrWhiteSpace(connectionString) ? Placeholder : connectionString);
         return new AppDbContext(options.Options);

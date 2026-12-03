@@ -7,9 +7,11 @@ public static class ApiProblem
 {
     public const string ContentType = "application/problem+json";
 
-    public static ObjectResult Result(int status, string code, string? detail = null)
+    public static ObjectResult Result(int status, string code, string? detail = null, IDictionary<string, string[]>? errors = null)
     {
-        var result = new ObjectResult(Create(status, code, detail)) { StatusCode = status };
+        var problem = Create(status, code, detail);
+        if (errors is not null) problem.Extensions["errors"] = errors;
+        var result = new ObjectResult(problem) { StatusCode = status };
         result.ContentTypes.Add(ContentType);
         return result;
     }
