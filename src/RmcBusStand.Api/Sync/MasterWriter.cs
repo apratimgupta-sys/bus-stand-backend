@@ -40,7 +40,8 @@ public sealed class MasterWriter
 
         var trimmed = regNo?.Trim() ?? string.Empty;
         var regKey = Keys.RegKey(trimmed);
-        if (id == Guid.Empty || regKey.Length == 0 || busType is not ((int)BusType.Intrastate or (int)BusType.Interstate))
+        if (id == Guid.Empty || regKey.Length == 0 || trimmed.Length > Limits.RegNo
+            || busType is not ((int)BusType.Intrastate or (int)BusType.Interstate))
             return ItemResult.Rejected(id, Validation);
 
         var existing = await _db.Buses.SingleOrDefaultAsync(b => b.RegKey == regKey, ct);
@@ -86,7 +87,7 @@ public sealed class MasterWriter
 
         var trimmed = name?.Trim() ?? string.Empty;
         var nameKey = Keys.NameKey(trimmed);
-        if (id == Guid.Empty || nameKey.Length == 0)
+        if (id == Guid.Empty || nameKey.Length == 0 || trimmed.Length > Limits.OfficerName)
             return ItemResult.Rejected(id, Validation);
 
         var existing = await _db.Officers.SingleOrDefaultAsync(o => o.NameKey == nameKey, ct);

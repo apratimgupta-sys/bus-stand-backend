@@ -658,6 +658,38 @@ public class PushTests : IDisposable
             Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.EntityId == officerId && a.Action == "MasterUpdate"));
     }
 
+    [Fact]
+    public async Task Text_longer_than_its_cap_is_rejected_VALIDATION()
+    {
+        var suffix = Suffix();
+        var (name80, name81, reg20, reg21, entryId, voidOk) = (NewId(), NewId(), NewId(), NewId(), NewId(), NewId());
+        var regAt20 = ("JH" + suffix).PadRight(20, 'X');
+        var regAt21 = ("JH" + suffix).PadRight(21, 'Y');
+
+        var results = await PushAsync(Payload(
+            officers: [Officer(name80, ("Officer " + suffix + " ").PadRight(80, 'a')), Officer(name81, ("Officer " + suffix + " ").PadRight(81, 'b'))],
+            buses: [Bus(reg20, $"  {regAt20}  "), Bus(reg21, regAt21)],
+            entries: [Create(entryId, reg20, name80), Create(voidOk, reg20, name80)]));
+
+        Assert.Equal(["accepted", "rejected", "accepted", "rejected", "accepted", "accepted"], results.Select(r => r.Status));
+        Assert.Equal(["VALIDATION", "VALIDATION"], results.Where(r => r.Code is not null).Select(r => r.Code));
+
+        var voids = await PushAsync(Payload(entries: [Void(entryId, new string('r', 501)), Void(voidOk, new string('r', 500))]));
+        Assert.Equal([new Result(entryId, "rejected", null, "VALIDATION"), new Result(voidOk, "accepted", null, null)], voids);
+        await using var db = _postgres.CreateDbContext();
+        Assert.False((await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId)).IsVoided);
+    }
+
+    [Fact]
+    public async Task DeviceId_longer_than_64_returns_400_VALIDATION()
+    {
+        var tooLong = await PushRawAsync(new { deviceId = new string('d', 65), officers = Array.Empty<object>() });
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (tooLong.StatusCode, await CodeOf(tooLong)));
+
+        var atCap = await PushRawAsync(new { deviceId = new string('d', 64), officers = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.OK, atCap.StatusCode);
+    }
+
     // ---- helpers ----
 
     private static Guid NewId() => Guid.CreateVersion7();

@@ -57,7 +57,7 @@ public sealed class MasterAdmin
         {
             var regNo = request.RegNo.Trim();
             var regKey = Keys.RegKey(regNo);
-            if (regKey.Length == 0)
+            if (regKey.Length == 0 || regNo.Length > Limits.RegNo)
                 return Outcome<BusDto>.Fail("VALIDATION");
             if (await _db.Buses.AnyAsync(b => b.RegKey == regKey && b.Id != id, ct))
                 return Outcome<BusDto>.Fail("CONFLICT");
@@ -98,7 +98,7 @@ public sealed class MasterAdmin
         {
             var name = request.Name.Trim();
             var nameKey = Keys.NameKey(name);
-            if (nameKey.Length == 0)
+            if (nameKey.Length == 0 || name.Length > Limits.OfficerName)
                 return Outcome<AdminOfficerDto>.Fail("VALIDATION");
             if (await _db.Officers.AnyAsync(o => o.NameKey == nameKey && o.Id != id, ct))
                 return Outcome<AdminOfficerDto>.Fail("CONFLICT");

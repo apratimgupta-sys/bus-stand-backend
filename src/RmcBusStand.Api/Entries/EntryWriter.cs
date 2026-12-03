@@ -106,7 +106,7 @@ public sealed class EntryWriter
                 return NotFound;
             if (!InBounds(change.Tickets, change.AmountPaise))
                 return Validation;
-            if (actor.Role == Role.Admin && string.IsNullOrWhiteSpace(reason))
+            if ((actor.Role == Role.Admin && string.IsNullOrWhiteSpace(reason)) || reason?.Length > Limits.Reason)
                 return Validation;
             // A resend of an applied update: same values, nothing to do, whatever the day or state.
             if (IsNoOp(entry, change))
@@ -173,7 +173,7 @@ public sealed class EntryWriter
             var entry = await LoadForUpdateAsync(id, ct);
             if (entry is null)
                 return NotFound;
-            if (string.IsNullOrWhiteSpace(reason))
+            if (string.IsNullOrWhiteSpace(reason) || reason.Length > Limits.Reason)
                 return Validation;
             // A resend of an applied void: nothing to do, whatever the day.
             if (entry.IsVoided)

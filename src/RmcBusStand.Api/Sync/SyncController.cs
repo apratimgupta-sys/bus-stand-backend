@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Infrastructure;
 
 namespace RmcBusStand.Api.Sync;
@@ -26,6 +27,8 @@ public sealed class SyncController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.DeviceId))
             return ApiProblem.Result(400, "VALIDATION", "deviceId is required.");
+        if (request.DeviceId.Length > Limits.DeviceId)
+            return ApiProblem.Result(400, "VALIDATION", $"deviceId may be at most {Limits.DeviceId} characters.");
 
         var officers = request.Officers ?? [];
         var buses = request.Buses ?? [];

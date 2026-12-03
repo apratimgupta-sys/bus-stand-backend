@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Infrastructure;
 
 namespace RmcBusStand.Api.Auth;
@@ -39,6 +40,8 @@ public sealed class AuthController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password)
             || string.IsNullOrWhiteSpace(request.DeviceId))
             return ApiProblem.Result(400, "VALIDATION", "username, password and deviceId are required.");
+        if (request.DeviceId.Length > Limits.DeviceId)
+            return ApiProblem.Result(400, "VALIDATION", $"deviceId may be at most {Limits.DeviceId} characters.");
 
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var reservation = _limiter.TryReserve(request.Username, ip);

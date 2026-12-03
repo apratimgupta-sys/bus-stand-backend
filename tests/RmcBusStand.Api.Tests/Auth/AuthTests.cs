@@ -89,6 +89,16 @@ public class AuthTests : IDisposable
     }
 
     [Fact]
+    public async Task DeviceId_longer_than_64_returns_400_VALIDATION()
+    {
+        var response = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, new string('d', 65));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("VALIDATION", await CodeOf(response));
+        Assert.Equal(HttpStatusCode.OK, (await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, new string('d', 64))).StatusCode);
+    }
+
+    [Fact]
     public async Task Refresh_rotates_and_old_refresh_token_is_rejected()
     {
         var first = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "rotate-device");

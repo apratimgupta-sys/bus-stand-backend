@@ -132,6 +132,43 @@ public class AdminTests : IDisposable
     }
 
     [Fact]
+    public async Task Reason_longer_than_500_returns_400_VALIDATION()
+    {
+        var (bus, officer) = await SeedMastersAsync();
+        var id = await SeedEntryAsync(bus, officer, NewDay(), tickets: 10, amountPaise: 10_000);
+
+        var edit = await AdminSendAsync(HttpMethod.Put, $"/api/admin/entries/{id}", new { tickets = 11, reason = new string('r', 501) });
+        var voided = await AdminSendAsync(HttpMethod.Post, $"/api/admin/entries/{id}/void", new { reason = new string('r', 501) });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (edit.StatusCode, await CodeAsync(edit)));
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (voided.StatusCode, await CodeAsync(voided)));
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var entry = await db.Entries.AsNoTracking().SingleAsync(e => e.Id == id);
+            Assert.Equal((10, false), (entry.Tickets, entry.IsVoided));
+        }
+        var ok = await AdminSendAsync(HttpMethod.Put, $"/api/admin/entries/{id}", new { tickets = 11, reason = new string('r', 500) });
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+    }
+
+    [Fact]
+    public async Task Bus_reg_longer_than_20_or_officer_name_longer_than_80_returns_400_VALIDATION()
+    {
+        var (bus, officer) = await SeedMastersAsync();
+        var suffix = Suffix();
+
+        var longReg = await AdminSendAsync(HttpMethod.Put, $"/api/admin/buses/{bus}", new { regNo = ("JH" + suffix).PadRight(21, 'X') });
+        var longName = await AdminSendAsync(HttpMethod.Put, $"/api/admin/officers/{officer}", new { name = ("N " + suffix + " ").PadRight(81, 'n') });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (longReg.StatusCode, await CodeAsync(longReg)));
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (longName.StatusCode, await CodeAsync(longName)));
+        Assert.Equal(HttpStatusCode.OK,
+            (await AdminSendAsync(HttpMethod.Put, $"/api/admin/buses/{bus}", new { regNo = ("JH" + suffix).PadRight(20, 'X') })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await AdminSendAsync(HttpMethod.Put, $"/api/admin/officers/{officer}", new { name = ("N " + suffix + " ").PadRight(80, 'n') })).StatusCode);
+    }
+
+    [Fact]
     public async Task Edit_of_unknown_entry_returns_404_NOT_FOUND()
     {
         var response = await AdminSendAsync(HttpMethod.Put, $"/api/admin/entries/{Guid.CreateVersion7()}", new { tickets = 1, reason = "x" });
