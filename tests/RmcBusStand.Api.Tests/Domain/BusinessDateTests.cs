@@ -19,8 +19,12 @@ public class BusinessDateTests
     [Theory, MemberData(nameof(ResolveVectors))]
     public void Resolve_matches_vectors(string device, string server, string expectedDate, bool expectedSuspect)
     {
-        var (date, suspect) = BusinessDate.Resolve(Ts(device), Ts(server));
+        var (date, suspect) = BusinessDate.Resolve(Ts(device), Ts(server), Ts(Vectors.MinDeviceTime()));
         Assert.Equal(DateOnly.ParseExact(expectedDate, "yyyy-MM-dd", CultureInfo.InvariantCulture), date);
         Assert.Equal(expectedSuspect, suspect);
     }
+
+    [Fact]
+    public void Default_floor_matches_the_shared_vectors() =>
+        Assert.Equal(Ts(Vectors.MinDeviceTime()), BusinessDate.DefaultMinDeviceTime);
 }

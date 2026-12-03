@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using RmcBusStand.Api.Audit;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Entries;
 using RmcBusStand.Api.Tests.Infrastructure;
 using Xunit;
@@ -22,6 +24,7 @@ public class EntryWriterTests
 
     private readonly PostgresFixture _postgres;
     private readonly FakeClock _clock = new();
+    private readonly EntryOptions _entryOptions = new();
 
     public EntryWriterTests(PostgresFixture postgres)
     {
@@ -112,6 +115,58 @@ public class EntryWriterTests
         Assert.True(entry.ClockSuspect);
         Assert.Equal(Today, entry.BusinessDate);
         Assert.NotNull(await SummaryAsync(Today, bus.Id));
+    }
+
+    [Fact]
+    public async Task Device_clock_before_the_floor_uses_server_date_and_sets_clock_suspect()
+    {
+        // A phone whose clock reset to 1970 after a flat battery.
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: DateTimeOffset.UnixEpoch);
+
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+
+        var entry = await EntryAsync(command.Id);
+        Assert.Equal((Today, true), (entry.BusinessDate, entry.ClockSuspect));
+        Assert.Equal(DateTimeOffset.UnixEpoch, entry.DeviceCreatedAt);
+        Assert.NotNull(await SummaryAsync(Today, bus.Id));
+    }
+
+    [Fact]
+    public async Task Device_clock_more_than_72h_behind_keeps_device_date_and_sets_clock_suspect()
+    {
+        var (bus, officer) = await SeedAsync();
+        var old = NewCreate(bus, officer, deviceCreatedAt: _clock.UtcNow.AddHours(-72).AddSeconds(-1));
+        var recent = NewCreate(bus, officer, deviceCreatedAt: _clock.UtcNow.AddHours(-72));
+
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(old));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(recent));
+
+        Assert.Equal((new DateOnly(2026, 11, 30), true), ((await EntryAsync(old.Id)).BusinessDate, (await EntryAsync(old.Id)).ClockSuspect));
+        Assert.Equal((new DateOnly(2026, 11, 30), false), ((await EntryAsync(recent.Id)).BusinessDate, (await EntryAsync(recent.Id)).ClockSuspect));
+    }
+
+    [Fact]
+    public async Task Configured_floor_replaces_the_default()
+    {
+        _entryOptions.MinDeviceTime = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.FromHours(5.5));
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero));
+
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+
+        Assert.Equal((Today, true), ((await EntryAsync(command.Id)).BusinessDate, (await EntryAsync(command.Id)).ClockSuspect));
+    }
+
+    [Fact]
+    public async Task Floor_is_read_from_Entries_MinDeviceTime_setting()
+    {
+        await using var factory = new ApiFactory(_postgres.ConnectionString);
+        await using var configured = factory.WithWebHostBuilder(b => b.UseSetting("Entries:MinDeviceTime", "2026-06-01T00:00:00+05:30"));
+
+        Assert.Equal(BusinessDate.DefaultMinDeviceTime, factory.Services.GetRequiredService<IOptions<EntryOptions>>().Value.MinDeviceTime);
+        Assert.Equal(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.FromHours(5.5)),
+            configured.Services.GetRequiredService<IOptions<EntryOptions>>().Value.MinDeviceTime);
     }
 
     [Fact]
@@ -499,7 +554,7 @@ public class EntryWriterTests
     // ---- helpers ----
 
     private EntryWriter Writer(AppDbContext db) =>
-        new(db, _clock, new AuditWriter(db, _clock), new SummaryUpdater(db, _clock));
+        new(db, _clock, new AuditWriter(db, _clock), new SummaryUpdater(db, _clock), Options.Create(_entryOptions));
 
     private async Task<WriteResult> CreateAsync(EntryCreate command, Actor? actor = null)
     {

@@ -33,4 +33,8 @@ internal static class Vectors
                 e.GetProperty("expectedClockSuspect").GetBoolean(),
             })
             .ToList();
+
+    /// <summary>The device-time floor the resolve vectors assume (resolveConfig.minDeviceTime).</summary>
+    public static string MinDeviceTime() =>
+        Doc.Value.RootElement.GetProperty("resolveConfig").GetProperty("minDeviceTime").GetString()!;
 }

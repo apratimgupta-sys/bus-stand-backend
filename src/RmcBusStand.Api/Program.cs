@@ -30,6 +30,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddBusStandAuth(builder.Configuration);
 builder.Services.AddScoped<AuditWriter>();
 builder.Services.AddScoped<SummaryUpdater>();
+builder.Services.Configure<EntryOptions>(builder.Configuration.GetSection(EntryOptions.Section));
 builder.Services.AddScoped<EntryWriter>();
 builder.Services.AddScoped<MasterWriter>();
 builder.Services.AddScoped<PushProcessor>();

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using RmcBusStand.Api.Audit;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
@@ -30,13 +31,15 @@ public sealed class EntryWriter
     private readonly IClock _clock;
     private readonly AuditWriter _audit;
     private readonly SummaryUpdater _summary;
+    private readonly EntryOptions _options;
 
-    public EntryWriter(AppDbContext db, IClock clock, AuditWriter audit, SummaryUpdater summary)
+    public EntryWriter(AppDbContext db, IClock clock, AuditWriter audit, SummaryUpdater summary, IOptions<EntryOptions> options)
     {
         _db = db;
         _clock = clock;
         _audit = audit;
         _summary = summary;
+        _options = options.Value;
     }
 
     private DateTimeOffset Now => _clock.UtcNow.ToUniversalTime();
@@ -55,7 +58,7 @@ public sealed class EntryWriter
                 return Validation;
 
             var now = Now;
-            var (businessDate, clockSuspect) = BusinessDate.Resolve(command.DeviceCreatedAt, now);
+            var (businessDate, clockSuspect) = BusinessDate.Resolve(command.DeviceCreatedAt, now, _options.MinDeviceTime);
             var entry = new Entry
             {
                 Id = command.Id,
