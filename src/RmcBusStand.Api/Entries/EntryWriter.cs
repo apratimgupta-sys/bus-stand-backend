@@ -16,6 +16,10 @@ public sealed class EntryWriter
 {
     private const string EntityName = "Entry";
 
+    /// <summary>Per-entry input bounds (inclusive).</summary>
+    public const int MaxTickets = 10_000;
+    public const long MaxAmountPaise = 10_000_000_000;
+
     private static readonly WriteResult Validation = WriteResult.Rejected("VALIDATION");
     private static readonly WriteResult NotFound = WriteResult.Rejected("NOT_FOUND");
     private static readonly WriteResult DayLocked = WriteResult.Rejected("DAY_LOCKED");
@@ -40,7 +44,7 @@ public sealed class EntryWriter
         {
             if (await _db.Entries.AnyAsync(e => e.Id == command.Id, ct))
                 return WriteResult.Duplicate;
-            if (command.Tickets < 0 || command.AmountPaise < 0)
+            if (!InBounds(command.Tickets, command.AmountPaise))
                 return Validation;
 
             var bus = await _db.Buses.AsNoTracking().SingleOrDefaultAsync(b => b.Id == command.BusId, ct);
@@ -95,7 +99,7 @@ public sealed class EntryWriter
             var entry = await LoadForUpdateAsync(id, ct);
             if (entry is null)
                 return NotFound;
-            if (change.Tickets < 0 || change.AmountPaise < 0)
+            if (!InBounds(change.Tickets, change.AmountPaise))
                 return Validation;
             if (actor.Role == Role.Admin && string.IsNullOrWhiteSpace(reason))
                 return Validation;
@@ -201,6 +205,9 @@ public sealed class EntryWriter
             await tx.RollbackAsync(ct);
         return result;
     }
+
+    private static bool InBounds(int? tickets, long? amountPaise) =>
+        (tickets is null or (>= 0 and <= MaxTickets)) && (amountPaise is null or (>= 0 and <= MaxAmountPaise));
 
     private static long ToPaise(decimal amount) => (long)(amount * 100m);
 

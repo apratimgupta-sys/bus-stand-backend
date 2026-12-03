@@ -313,6 +313,37 @@ public class EntryWriterTests
     }
 
     [Fact]
+    public async Task Create_rejects_tickets_or_amount_above_upper_bound_with_VALIDATION()
+    {
+        var (bus, officer) = await SeedAsync();
+
+        Assert.Equal(WriteResult.Rejected("VALIDATION"), await CreateAsync(NewCreate(bus, officer, tickets: 10_001)));
+        Assert.Equal(WriteResult.Rejected("VALIDATION"), await CreateAsync(NewCreate(bus, officer, amountPaise: 10_000_000_001)));
+        Assert.Null(await SummaryAsync(Today, bus.Id));
+
+        var atBounds = NewCreate(bus, officer, tickets: 10_000, amountPaise: 10_000_000_000);
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(atBounds));
+        var stored = await EntryAsync(atBounds.Id);
+        Assert.Equal((10_000, 100_000_000.00m), (stored.Tickets, stored.Amount));
+    }
+
+    [Fact]
+    public async Task Update_rejects_tickets_or_amount_above_upper_bound_with_VALIDATION()
+    {
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, tickets: 42, amountPaise: 1_260_000);
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+
+        Assert.Equal(WriteResult.Rejected("VALIDATION"),
+            await UpdateAsync(command.Id, new EntryChange(null, 10_001, null), OfficerActor, null));
+        Assert.Equal(WriteResult.Rejected("VALIDATION"),
+            await UpdateAsync(command.Id, new EntryChange(null, null, 10_000_000_001), AdminActor, "typo"));
+
+        var entry = await EntryAsync(command.Id);
+        Assert.Equal((42, 12600.00m), (entry.Tickets, entry.Amount));
+    }
+
+    [Fact]
     public async Task Unknown_entry_returns_NOT_FOUND()
     {
         var id = Guid.CreateVersion7();
