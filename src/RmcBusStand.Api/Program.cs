@@ -41,6 +41,8 @@ var app = builder.Build();
 
 app.UseBusStandForwardedHeaders(app.Configuration);
 app.UseExceptionHandler();
+// Empty error responses (unknown route, wrong method) become problem responses with a code.
+app.UseStatusCodePages();
 app.UseSerilogRequestLogging();
 app.UseAuthentication();
 app.UseAuthorization();

@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using RmcBusStand.Api.Domain;
@@ -55,7 +56,9 @@ public static class AuthSetup
                     (notBefore is null || notBefore.Value <= clock.UtcNow.UtcDateTime)
                     && expires is not null && expires.Value > clock.UtcNow.UtcDateTime);
 
+        // Anything not marked otherwise needs a signed-in user; login, refresh and /health opt out.
         services.AddAuthorizationBuilder()
+            .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
             .AddPolicy("Officer", p => p.RequireRole("Officer"))
             .AddPolicy("Admin", p => p.RequireRole("Admin"));
 

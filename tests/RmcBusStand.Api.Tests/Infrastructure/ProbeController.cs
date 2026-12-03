@@ -15,4 +15,8 @@ public sealed class ProbeController : ControllerBase
     [HttpGet("officer-only")]
     [Authorize(Policy = "Officer")]
     public IActionResult OfficerOnly() => Ok();
+
+    /// <summary>No authorization attribute at all: the fallback policy decides.</summary>
+    [HttpGet("no-policy")]
+    public IActionResult NoPolicy() => Ok();
 }

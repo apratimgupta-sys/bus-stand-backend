@@ -25,13 +25,17 @@ public static class ErrorHandling
         services.AddExceptionHandler<GlobalExceptionHandler>();
         services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
         {
-            // Framework-generated problems (e.g. 415) carry no code; give them the stable one.
+            // Framework-generated problems (415, and the status-code pages for empty 404/405
+            // responses) carry no code; give them the stable one.
             var problem = context.ProblemDetails;
             if (problem.Extensions.ContainsKey("code")) return;
             var code = problem.Status switch
             {
                 StatusCodes.Status400BadRequest or StatusCodes.Status415UnsupportedMediaType => "VALIDATION",
+                StatusCodes.Status401Unauthorized => "UNAUTHORIZED",
+                StatusCodes.Status403Forbidden => "FORBIDDEN",
                 StatusCodes.Status404NotFound => "NOT_FOUND",
+                StatusCodes.Status405MethodNotAllowed => "METHOD_NOT_ALLOWED",
                 _ => null,
             };
             if (code is not null) problem.Extensions["code"] = code;

@@ -14,6 +14,7 @@ namespace RmcBusStand.Api.Tests.Infrastructure;
 /// <summary>Test-only routes for the error handler and forwarded-headers tests.</summary>
 [ApiController]
 [Route("test/ops")]
+[Microsoft.AspNetCore.Authorization.AllowAnonymous]
 public sealed class OpsProbeController : ControllerBase
 {
     [HttpGet("throw")]
@@ -64,6 +65,53 @@ public class OpsTests : IDisposable
 
     private static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+
+    private async Task<HttpResponseMessage> SendAsOfficerAsync(HttpMethod method, string path)
+    {
+        var login = await _client.PostAsJsonAsync("/api/auth/login",
+            new { username = TestAuth.OfficerUsername, password = TestAuth.OfficerPassword, deviceId = "ops-device" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var token = (await ReadJsonAsync(login)).GetProperty("accessToken").GetString();
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        return await _client.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Unknown_route_returns_404_problem_with_code_NOT_FOUND()
+    {
+        var response = await SendAsOfficerAsync(HttpMethod.Get, "/api/nope");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("NOT_FOUND", (await ReadJsonAsync(response)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Wrong_method_returns_405_problem_with_code_METHOD_NOT_ALLOWED()
+    {
+        var response = await SendAsOfficerAsync(HttpMethod.Get, "/api/sync/push");
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("METHOD_NOT_ALLOWED", (await ReadJsonAsync(response)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Route_without_an_authorization_attribute_requires_a_signed_in_user()
+    {
+        var anonymous = await _client.GetAsync("/test/no-policy");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal("UNAUTHORIZED", (await ReadJsonAsync(anonymous)).GetProperty("code").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsOfficerAsync(HttpMethod.Get, "/test/no-policy")).StatusCode);
+
+        // Login, refresh and health stay anonymous.
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/health")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = "unknown" })).StatusCode);
+        Assert.Equal("VALIDATION", (await ReadJsonAsync(await _client.PostAsJsonAsync("/api/auth/login", new { }))).GetProperty("code").GetString());
+    }
 
     [Fact]
     public async Task Health_returns_200_when_db_is_up()

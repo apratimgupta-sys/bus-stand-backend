@@ -15,13 +15,15 @@ public class SmokeTests : IDisposable
     }
 
     [Fact]
-    public async Task Unknown_route_returns_404()
+    public async Task Unknown_route_without_a_token_returns_401()
     {
+        // The fallback policy answers before routing can say 404, so anonymous callers cannot
+        // probe which routes exist. With a token the answer is 404 NOT_FOUND (OpsTests).
         using var client = _factory.CreateClient();
 
         var response = await client.GetAsync("/nope");
 
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     public void Dispose() => _factory.Dispose();
