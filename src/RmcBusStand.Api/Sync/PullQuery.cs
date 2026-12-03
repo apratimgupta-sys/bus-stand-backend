@@ -41,6 +41,7 @@ public sealed class PullQuery
             {
                 e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, e.BusTypeSnapshot, e.OfficerNameSnapshot,
                 e.Tickets, e.Amount, e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
+                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt,
             })
             .ToListAsync(ct);
 
@@ -48,6 +49,7 @@ public sealed class PullQuery
             now, today, buses, officers,
             entries.Select(e => new EntryDto(
                 e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
-                e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason)).ToList());
+                e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
+                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt)).ToList());
     }
 }

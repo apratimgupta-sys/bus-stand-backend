@@ -105,6 +105,30 @@ public class PullTests : IDisposable
     }
 
     [Fact]
+    public async Task Entries_carry_clock_and_edit_timestamps()
+    {
+        var (officer, bus) = await SeedMastersAsync();
+        var created = _factory.Clock.UtcNow.AddMinutes(-30);
+        var entry = await SeedEntryAsync(bus, officer, Today, created);
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var row = await db.Entries.FindAsync(entry.Id);
+            row!.ClockSuspect = true;
+            row.UpdatedAt = created.AddMinutes(10);
+            await db.SaveChangesAsync();
+        }
+
+        var token = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+        var response = await GetAsync(token);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var json = doc.RootElement.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == entry.Id);
+
+        Assert.True(json.GetProperty("clockSuspect").GetBoolean());
+        Assert.Equal(created.UtcDateTime, json.GetProperty("serverReceivedAt").GetDateTimeOffset().UtcDateTime);
+        Assert.Equal(created.AddMinutes(10).UtcDateTime, json.GetProperty("updatedAt").GetDateTimeOffset().UtcDateTime);
+    }
+
+    [Fact]
     public async Task Admin_token_gets_403()
     {
         var token = await LoginAsync(TestAuth.AdminUsername, TestAuth.AdminPassword);

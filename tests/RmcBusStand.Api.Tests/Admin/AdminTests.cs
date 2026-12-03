@@ -59,6 +59,8 @@ public class AdminTests : IDisposable
         var voidedRow = root.GetProperty("entries")[0];
         Assert.True(voidedRow.GetProperty("isVoided").GetBoolean());
         Assert.Equal(99_900, voidedRow.GetProperty("amountPaise").GetInt64());
+        Assert.False(voidedRow.GetProperty("clockSuspect").GetBoolean());
+        Assert.Equal(voidedRow.GetProperty("serverReceivedAt").GetDateTimeOffset(), voidedRow.GetProperty("updatedAt").GetDateTimeOffset());
         var totals = root.GetProperty("totals");
         Assert.Equal((2, 15, 12_550L),
             (totals.GetProperty("entryCount").GetInt32(), totals.GetProperty("tickets").GetInt32(), totals.GetProperty("amountPaise").GetInt64()));

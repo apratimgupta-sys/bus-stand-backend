@@ -105,7 +105,9 @@ at most 500 characters).
       "entry": { "id": "uuid", "busId": "uuid", "officerId": "uuid", "regNoSnapshot": "JH01AB1234",
                  "busTypeSnapshot": 2, "officerNameSnapshot": "Rakesh Kumar", "tickets": 42,
                  "amountPaise": 1260000, "businessDate": "2026-12-02",
-                 "deviceCreatedAt": "2026-12-02T09:13:00Z", "isVoided": false, "voidReason": null } }
+                 "deviceCreatedAt": "2026-12-02T09:13:00Z", "isVoided": false, "voidReason": null,
+                 "clockSuspect": false, "serverReceivedAt": "2026-12-02T09:13:05Z",
+                 "updatedAt": "2026-12-02T09:13:05Z" } }
   ]
 }
 ```
@@ -158,6 +160,8 @@ Neither 429 nor 503 carries a `Retry-After` header; use the back-off above.
 }
 ```
 
+- Every entry also carries `clockSuspect` (bool), `serverReceivedAt` and `updatedAt` (UTC instants).
+  The admin screens use them; the phone may ignore them.
 - `businessDate` is today in IST by the server's clock.
 - `buses` holds every bus, active or not. `officers` holds active officers only.
 - `entries` holds every entry, voided included, whose business date is today or yesterday (IST).

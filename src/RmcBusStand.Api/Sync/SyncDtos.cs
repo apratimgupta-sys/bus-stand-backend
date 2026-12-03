@@ -80,11 +80,15 @@ public sealed record EntryDto(
     DateOnly BusinessDate,
     DateTimeOffset DeviceCreatedAt,
     bool IsVoided,
-    string? VoidReason);
+    string? VoidReason,
+    bool ClockSuspect,
+    DateTimeOffset ServerReceivedAt,
+    DateTimeOffset UpdatedAt);
 
 public static class EntryMapping
 {
     public static EntryDto ToDto(this Entry e) => new(
         e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
-        e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason);
+        e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
+        e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt);
 }
