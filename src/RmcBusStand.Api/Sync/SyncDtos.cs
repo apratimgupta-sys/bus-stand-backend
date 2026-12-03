@@ -46,3 +46,29 @@ public sealed record ItemResult(
 
     public static ItemResult Rejected(Guid id, string code) => new(id, RejectedStatus, null, code);
 }
+
+/// <summary>Body of <c>GET /api/sync/pull</c>: the counter phone's cache refresh.</summary>
+public sealed record PullResponse(
+    DateTimeOffset ServerTime,
+    DateOnly BusinessDate,
+    IReadOnlyList<BusDto> Buses,
+    IReadOnlyList<OfficerDto> Officers,
+    IReadOnlyList<EntryDto> Entries);
+
+public sealed record BusDto(Guid Id, string RegNo, int BusType, bool IsActive);
+
+public sealed record OfficerDto(Guid Id, string Name);
+
+public sealed record EntryDto(
+    Guid Id,
+    Guid BusId,
+    Guid OfficerId,
+    string RegNoSnapshot,
+    int BusTypeSnapshot,
+    string OfficerNameSnapshot,
+    int Tickets,
+    long AmountPaise,
+    DateOnly BusinessDate,
+    DateTimeOffset DeviceCreatedAt,
+    bool IsVoided,
+    string? VoidReason);

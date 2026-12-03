@@ -10,11 +10,16 @@ namespace RmcBusStand.Api.Sync;
 public sealed class SyncController : ControllerBase
 {
     private readonly PushProcessor _push;
+    private readonly PullQuery _pull;
 
-    public SyncController(PushProcessor push)
+    public SyncController(PushProcessor push, PullQuery pull)
     {
         _push = push;
+        _pull = pull;
     }
+
+    [HttpGet("pull")]
+    public async Task<IActionResult> Pull(CancellationToken ct) => Ok(await _pull.RunAsync(ct));
 
     [HttpPost("push")]
     public async Task<IActionResult> Push([FromBody] PushRequest request, CancellationToken ct)

@@ -18,6 +18,7 @@ builder.Services.AddScoped<SummaryUpdater>();
 builder.Services.AddScoped<EntryWriter>();
 builder.Services.AddScoped<MasterWriter>();
 builder.Services.AddScoped<PushProcessor>();
+builder.Services.AddScoped<PullQuery>();
 
 var app = builder.Build();
 
