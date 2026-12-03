@@ -14,14 +14,17 @@ public static class Keys
         return sb.ToString();
     }
 
-    /// <summary>Lowercase, trimmed, inner whitespace runs collapsed to one space.</summary>
+    /// <summary>
+    /// Lowercase, trimmed, inner whitespace runs collapsed to one space. Whitespace is
+    /// char.IsWhiteSpace plus U+FEFF; the phone uses JS \s plus U+0085, which is the same set.
+    /// </summary>
     public static string NameKey(string name)
     {
         var sb = new StringBuilder(name.Length);
         var pendingSpace = false;
         foreach (var c in name)
         {
-            if (char.IsWhiteSpace(c))
+            if (char.IsWhiteSpace(c) || c == '\uFEFF')
             {
                 pendingSpace = sb.Length > 0;
                 continue;
