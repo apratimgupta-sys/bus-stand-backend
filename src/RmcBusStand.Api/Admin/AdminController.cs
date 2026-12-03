@@ -1,0 +1,159 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using RmcBusStand.Api.Data;
+using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Entries;
+using RmcBusStand.Api.Infrastructure;
+using RmcBusStand.Api.Sync;
+
+namespace RmcBusStand.Api.Admin;
+
+[ApiController]
+[Route("api/admin")]
+[Authorize(Policy = "Admin")]
+public sealed class AdminController : ControllerBase
+{
+    public const int MaxAuditRows = 500;
+
+    private static readonly Actor AdminActor = new(Role.Admin, null, null);
+
+    private readonly AppDbContext _db;
+    private readonly EntryWriter _entries;
+    private readonly MasterWriter _masters;
+    private readonly MasterAdmin _admin;
+
+    public AdminController(AppDbContext db, EntryWriter entries, MasterWriter masters, MasterAdmin admin)
+    {
+        _db = db;
+        _entries = entries;
+        _masters = masters;
+        _admin = admin;
+    }
+
+    [HttpGet("entries")]
+    public async Task<IActionResult> DayEntries([FromQuery] string? date, CancellationToken ct)
+    {
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            return ApiProblem.Result(400, "VALIDATION", "date must be YYYY-MM-DD.");
+
+        var entries = await _db.Entries.AsNoTracking()
+            .Where(e => e.BusinessDate == day)
+            .OrderByDescending(e => e.DeviceCreatedAt).ThenByDescending(e => e.Id)
+            .ToListAsync(ct);
+        var live = entries.Where(e => !e.IsVoided).ToList();
+        var totals = new DayTotals(live.Count, live.Sum(e => (long)e.Tickets), live.Sum(e => (long)(e.Amount * 100m)));
+        return Ok(new DayEntriesResponse(day, entries.Select(e => e.ToDto()).ToList(), totals));
+    }
+
+    [HttpPut("entries/{id:guid}")]
+    public async Task<IActionResult> EditEntry(Guid id, [FromBody] EditEntryRequest request, CancellationToken ct)
+    {
+        var busId = request.BusId;
+        if (busId is { } given)
+            busId = await _masters.ResolveBusIdAsync(given, ct) ?? given; // unknown ids are rejected by the writer
+        var result = await _entries.UpdateAsync(id, new EntryChange(busId, request.Tickets, request.AmountPaise), AdminActor, request.Reason, ct);
+        return await EntryResultAsync(id, result, ct);
+    }
+
+    [HttpPost("entries/{id:guid}/void")]
+    public async Task<IActionResult> VoidEntry(Guid id, [FromBody] VoidEntryRequest request, CancellationToken ct)
+    {
+        var result = await _entries.VoidAsync(id, request.Reason ?? string.Empty, AdminActor, ct);
+        return await EntryResultAsync(id, result, ct);
+    }
+
+    /// <summary>
+    /// <c>from</c> and <c>to</c> are ISO-8601 timestamps (UTC unless an offset is given), both inclusive.
+    /// Newest first, at most 500 rows.
+    /// </summary>
+    [HttpGet("audit")]
+    public async Task<IActionResult> Audit(
+        [FromQuery] string? entity, [FromQuery] string? entityId, [FromQuery] string? from, [FromQuery] string? to, CancellationToken ct)
+    {
+        Guid? entityGuid = null;
+        if (!string.IsNullOrEmpty(entityId))
+        {
+            if (!Guid.TryParse(entityId, out var parsed))
+                return ApiProblem.Result(400, "VALIDATION", "entityId must be a UUID.");
+            entityGuid = parsed;
+        }
+        if (!TryParseTimestamp(from, out var fromAt) || !TryParseTimestamp(to, out var toAt))
+            return ApiProblem.Result(400, "VALIDATION", "from and to must be ISO-8601 timestamps.");
+
+        var query = _db.AuditLogs.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrEmpty(entity))
+            query = query.Where(a => a.Entity == entity);
+        if (entityGuid is { } eid)
+            query = query.Where(a => a.EntityId == eid);
+        if (fromAt is { } f)
+            query = query.Where(a => a.At >= f);
+        if (toAt is { } t)
+            query = query.Where(a => a.At <= t);
+
+        var rows = await query.OrderByDescending(a => a.At).ThenByDescending(a => a.Id).Take(MaxAuditRows).ToListAsync(ct);
+        return Ok(rows.Select(a => new AuditRow(
+            a.Id, a.Entity, a.EntityId, a.Action, ParseJson(a.OldValues), ParseJson(a.NewValues), a.Reason,
+            a.ActorRole, a.OfficerName, a.DeviceId, a.At)));
+    }
+
+    [HttpGet("buses")]
+    public async Task<IActionResult> Buses(CancellationToken ct) =>
+        Ok(await _db.Buses.AsNoTracking().OrderBy(b => b.RegNo).Select(b => new BusDto(b.Id, b.RegNo, (int)b.BusType, b.IsActive)).ToListAsync(ct));
+
+    [HttpPut("buses/{id:guid}")]
+    public async Task<IActionResult> UpdateBus(Guid id, [FromBody] UpdateBusRequest request, CancellationToken ct) =>
+        Respond(await _admin.UpdateBusAsync(id, request, ct));
+
+    [HttpGet("officers")]
+    public async Task<IActionResult> Officers(CancellationToken ct) =>
+        Ok(await _db.Officers.AsNoTracking().OrderBy(o => o.Name).Select(o => new AdminOfficerDto(o.Id, o.Name, o.IsActive)).ToListAsync(ct));
+
+    [HttpPut("officers/{id:guid}")]
+    public async Task<IActionResult> UpdateOfficer(Guid id, [FromBody] UpdateOfficerRequest request, CancellationToken ct) =>
+        Respond(await _admin.UpdateOfficerAsync(id, request, ct));
+
+    [HttpPut("officer-password")]
+    public async Task<IActionResult> OfficerPassword([FromBody] OfficerPasswordRequest request, CancellationToken ct)
+    {
+        var code = await _admin.ChangeOfficerPasswordAsync(request.NewPassword, ct);
+        return code is null ? NoContent() : Problem(code);
+    }
+
+    private async Task<IActionResult> EntryResultAsync(Guid id, WriteResult result, CancellationToken ct)
+    {
+        if (result.Status == WriteStatus.Rejected)
+            return Problem(result.Code ?? "VALIDATION");
+        var entry = await _db.Entries.AsNoTracking().SingleAsync(e => e.Id == id, ct);
+        return Ok(entry.ToDto());
+    }
+
+    private IActionResult Respond<T>(Outcome<T> outcome) => outcome.Code is { } code ? Problem(code) : Ok(outcome.Value);
+
+    private static ObjectResult Problem(string code) => code switch
+    {
+        "NOT_FOUND" => ApiProblem.Result(404, code),
+        "CONFLICT" => ApiProblem.Result(409, code),
+        _ => ApiProblem.Result(400, code),
+    };
+
+    private static bool TryParseTimestamp(string? value, out DateTimeOffset? at)
+    {
+        at = null;
+        if (string.IsNullOrEmpty(value))
+            return true;
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+            return false;
+        at = parsed;
+        return true;
+    }
+
+    private static JsonElement ParseJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+}

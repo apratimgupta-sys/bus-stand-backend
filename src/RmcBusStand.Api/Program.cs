@@ -1,3 +1,4 @@
+using RmcBusStand.Api.Admin;
 using RmcBusStand.Api.Audit;
 using RmcBusStand.Api.Auth;
 using RmcBusStand.Api.Data;
@@ -19,6 +20,7 @@ builder.Services.AddScoped<EntryWriter>();
 builder.Services.AddScoped<MasterWriter>();
 builder.Services.AddScoped<PushProcessor>();
 builder.Services.AddScoped<PullQuery>();
+builder.Services.AddScoped<MasterAdmin>();
 
 var app = builder.Build();
 
