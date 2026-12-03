@@ -1,13 +1,18 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
 using RmcBusStand.Api.Domain;
 
 namespace RmcBusStand.Api.Auth;
 
-/// <summary>Ensures the one Officer and one Admin user exist. Never overwrites an existing user.</summary>
+/// <summary>
+/// Ensures the one Officer and one Admin user exist. Never overwrites an existing user. Runs at
+/// startup and stops it with a clear message when the settings are unusable or the database has
+/// not been migrated.
+/// </summary>
 public sealed class UserSeeder
 {
     private readonly AppDbContext _db;
@@ -23,8 +28,29 @@ public sealed class UserSeeder
 
     public async Task SeedAsync(CancellationToken ct = default)
     {
-        await EnsureAsync(Role.Officer, _options.OfficerUsername, _options.OfficerPassword, ct);
-        await EnsureAsync(Role.Admin, _options.AdminUsername, _options.AdminPassword, ct);
+        if (string.Equals(_options.OfficerUsername.Trim(), _options.AdminUsername.Trim(), StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(_options.OfficerUsername))
+            throw new InvalidOperationException(
+                "Auth__OfficerUsername and Auth__AdminUsername must differ; with one name only one user would be created.");
+
+        try
+        {
+            await EnsureAsync(Role.Officer, _options.OfficerUsername, _options.OfficerPassword, ct);
+            await EnsureAsync(Role.Admin, _options.AdminUsername, _options.AdminPassword, ct);
+        }
+        catch (Exception ex) when (FindPostgres(ex)?.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            throw new InvalidOperationException(
+                "Database not migrated: run the migration bundle (see backend/README.md) before starting the API.", ex);
+        }
+    }
+
+    private static PostgresException? FindPostgres(Exception? ex)
+    {
+        for (; ex is not null; ex = ex.InnerException)
+            if (ex is PostgresException pg)
+                return pg;
+        return null;
     }
 
     private async Task EnsureAsync(Role role, string username, string password, CancellationToken ct)

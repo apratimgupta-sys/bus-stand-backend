@@ -275,6 +275,60 @@ public class AuthTests : IDisposable
         Assert.Contains(users, u => u.Role == Role.Admin && u.Username == TestAuth.AdminUsername);
     }
 
+    private static UserSeeder Seeder(AppDbContext db, string officerUsername, string adminUsername) =>
+        new(db, new FakeClock(), Microsoft.Extensions.Options.Options.Create(new AuthOptions
+        {
+            JwtKey = TestAuth.JwtKey,
+            OfficerUsername = officerUsername,
+            OfficerPassword = "officer-pw-123",
+            AdminUsername = adminUsername,
+            AdminPassword = "admin-pw-123",
+        }));
+
+    [Theory]
+    [InlineData("counter", "counter")]
+    [InlineData("counter", " Counter ")]
+    public async Task Seeder_fails_fast_when_officer_and_admin_usernames_are_equal(string officer, string admin)
+    {
+        await using var db = _postgres.CreateDbContext();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Seeder(db, officer, admin).SeedAsync());
+
+        Assert.Contains("must differ", ex.Message);
+    }
+
+    [Fact]
+    public async Task Seeder_on_an_unmigrated_database_fails_with_a_clear_message()
+    {
+        var server = new Npgsql.NpgsqlConnectionStringBuilder(_postgres.ConnectionString) { Database = "postgres" }.ConnectionString;
+        var name = $"unmigrated_{Guid.NewGuid():N}";
+        await using (var connection = new Npgsql.NpgsqlConnection(server))
+        {
+            await connection.OpenAsync();
+            await using var create = new Npgsql.NpgsqlCommand($"CREATE DATABASE \"{name}\"", connection);
+            await create.ExecuteNonQueryAsync();
+        }
+        try
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>();
+            AppDbContext.Configure(options, new Npgsql.NpgsqlConnectionStringBuilder(_postgres.ConnectionString) { Database = name }.ConnectionString);
+            await using var db = new AppDbContext(options.Options);
+
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Seeder(db, "counter", "rmc-admin").SeedAsync());
+
+            Assert.Contains("not migrated", ex.Message);
+            Assert.Contains("migration bundle", ex.Message);
+        }
+        finally
+        {
+            Npgsql.NpgsqlConnection.ClearAllPools();
+            await using var connection = new Npgsql.NpgsqlConnection(server);
+            await connection.OpenAsync();
+            await using var drop = new Npgsql.NpgsqlCommand($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task RevokeAllForRole_revokes_only_that_roles_tokens()
     {
