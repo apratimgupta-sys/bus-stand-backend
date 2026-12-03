@@ -1,0 +1,219 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using RmcBusStand.Api.Auth;
+using RmcBusStand.Api.Data;
+using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Tests.Infrastructure;
+using Xunit;
+
+namespace RmcBusStand.Api.Tests.Auth;
+
+[Collection(PostgresCollection.Name)]
+public class AuthTests : IDisposable
+{
+    private sealed record Tokens(string AccessToken, string RefreshToken, string Role, DateTimeOffset ExpiresAt);
+
+    private readonly PostgresFixture _postgres;
+    private readonly ApiFactory _factory;
+    private readonly HttpClient _client;
+
+    public AuthTests(PostgresFixture postgres)
+    {
+        _postgres = postgres;
+        _factory = new ApiFactory(postgres.ConnectionString);
+        _client = _factory.CreateClient();
+    }
+
+    public void Dispose()
+    {
+        _client.Dispose();
+        _factory.Dispose();
+    }
+
+    private Task<HttpResponseMessage> LoginAsync(string username, string password, string deviceId = "device-1") =>
+        _client.PostAsJsonAsync("/api/auth/login", new { username, password, deviceId });
+
+    private async Task<Tokens> LoginOkAsync(string username, string password, string deviceId = "device-1")
+    {
+        var response = await LoginAsync(username, password, deviceId);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<Tokens>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))!;
+    }
+
+    private Task<HttpResponseMessage> GetAsync(string path, string accessToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        return _client.SendAsync(request);
+    }
+
+    private static async Task<string?> CodeOf(HttpResponseMessage response)
+    {
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("code").GetString();
+    }
+
+    [Fact]
+    public async Task Officer_login_returns_tokens_and_role_Officer()
+    {
+        var tokens = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+
+        Assert.Equal("Officer", tokens.Role);
+        Assert.False(string.IsNullOrWhiteSpace(tokens.AccessToken));
+        Assert.False(string.IsNullOrWhiteSpace(tokens.RefreshToken));
+        Assert.Equal(_factory.Clock.UtcNow.AddMinutes(30), tokens.ExpiresAt);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/test/officer-only", tokens.AccessToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Wrong_password_returns_401_UNAUTHORIZED()
+    {
+        var response = await LoginAsync(TestAuth.OfficerUsername, "nope");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("UNAUTHORIZED", await CodeOf(response));
+    }
+
+    [Fact]
+    public async Task Missing_fields_return_400_VALIDATION()
+    {
+        var response = await _client.PostAsJsonAsync("/api/auth/login", new { username = "x" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("VALIDATION", await CodeOf(response));
+    }
+
+    [Fact]
+    public async Task Refresh_rotates_and_old_refresh_token_is_rejected()
+    {
+        var first = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "rotate-device");
+
+        var refreshed = await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = first.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+        var second = (await refreshed.Content.ReadFromJsonAsync<Tokens>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))!;
+        Assert.NotEqual(first.RefreshToken, second.RefreshToken);
+
+        var reuse = await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = first.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, reuse.StatusCode);
+        Assert.Equal("UNAUTHORIZED", await CodeOf(reuse));
+
+        await using var db = _postgres.CreateDbContext();
+        var old = await db.RefreshTokens.SingleAsync(t => t.TokenHash == TokenService.HashToken(first.RefreshToken));
+        Assert.NotNull(old.RevokedAt);
+        var current = await db.RefreshTokens.SingleAsync(t => t.TokenHash == TokenService.HashToken(second.RefreshToken));
+        Assert.Null(current.RevokedAt);
+        Assert.Equal(_factory.Clock.UtcNow.AddDays(30), current.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task Expired_refresh_token_is_rejected()
+    {
+        var tokens = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "expiry-device");
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddDays(31);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = tokens.RefreshToken });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Access_token_expires_after_30_minutes()
+    {
+        var tokens = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "ttl-device");
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/test/officer-only", tokens.AccessToken)).StatusCode);
+
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddMinutes(31);
+
+        var response = await GetAsync("/test/officer-only", tokens.AccessToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("UNAUTHORIZED", await CodeOf(response));
+    }
+
+    [Fact]
+    public async Task Logout_revokes_refresh_token()
+    {
+        var tokens = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "logout-device");
+
+        var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout")
+        {
+            Content = JsonContent.Create(new { refreshToken = tokens.RefreshToken }),
+        };
+        logout.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
+        Assert.Equal(HttpStatusCode.NoContent, (await _client.SendAsync(logout)).StatusCode);
+
+        var refresh = await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = tokens.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
+    }
+
+    [Fact]
+    public async Task Logout_without_access_token_returns_401()
+    {
+        var response = await _client.PostAsJsonAsync("/api/auth/logout", new { refreshToken = "whatever" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Officer_token_gets_403_on_admin_route()
+    {
+        var officer = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "policy-device");
+        var admin = await LoginOkAsync(TestAuth.AdminUsername, TestAuth.AdminPassword, "policy-device");
+
+        var forbidden = await GetAsync("/test/admin-only", officer.AccessToken);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        Assert.Equal("FORBIDDEN", await CodeOf(forbidden));
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/test/admin-only", admin.AccessToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sixth_failed_login_within_a_minute_returns_429()
+    {
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(HttpStatusCode.Unauthorized, (await LoginAsync("rate-user", "bad")).StatusCode);
+
+        var sixth = await LoginAsync("rate-user", "bad");
+        Assert.Equal((HttpStatusCode)429, sixth.StatusCode);
+        Assert.Equal("RATE_LIMITED", await CodeOf(sixth));
+
+        // A different username is counted separately; the window then expires.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await LoginAsync("other-user", "bad")).StatusCode);
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddSeconds(61);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await LoginAsync("rate-user", "bad")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Seeder_runs_twice_and_leaves_exactly_two_users()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            await using var scope = _factory.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<UserSeeder>().SeedAsync();
+        }
+
+        await using var db = _postgres.CreateDbContext();
+        var users = await db.Users.ToListAsync();
+        Assert.Equal(2, users.Count);
+        Assert.Contains(users, u => u.Role == Role.Officer && u.Username == TestAuth.OfficerUsername);
+        Assert.Contains(users, u => u.Role == Role.Admin && u.Username == TestAuth.AdminUsername);
+    }
+
+    [Fact]
+    public async Task RevokeAllForRole_revokes_only_that_roles_tokens()
+    {
+        var officer = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "revoke-all");
+        var admin = await LoginOkAsync(TestAuth.AdminUsername, TestAuth.AdminPassword, "revoke-all");
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<TokenService>().RevokeAllForRoleAsync(Role.Officer);
+
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = officer.RefreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = admin.RefreshToken })).StatusCode);
+    }
+}

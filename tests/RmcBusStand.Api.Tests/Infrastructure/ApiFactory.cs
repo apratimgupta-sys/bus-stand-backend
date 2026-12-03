@@ -21,6 +21,25 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Default", _connectionString);
-        builder.ConfigureServices(services => services.Replace(ServiceDescriptor.Singleton<IClock>(Clock)));
+        builder.UseSetting("Auth:JwtKey", TestAuth.JwtKey);
+        builder.UseSetting("Auth:OfficerUsername", TestAuth.OfficerUsername);
+        builder.UseSetting("Auth:OfficerPassword", TestAuth.OfficerPassword);
+        builder.UseSetting("Auth:AdminUsername", TestAuth.AdminUsername);
+        builder.UseSetting("Auth:AdminPassword", TestAuth.AdminPassword);
+        builder.ConfigureServices(services =>
+        {
+            services.Replace(ServiceDescriptor.Singleton<IClock>(Clock));
+            // Test-only probe routes (e.g. /test/admin-only) live in the test assembly.
+            services.AddControllers().AddApplicationPart(typeof(ApiFactory).Assembly);
+        });
     }
+}
+
+public static class TestAuth
+{
+    public const string JwtKey = "test-jwt-key-test-jwt-key-test-jwt-key-0123456789";
+    public const string OfficerUsername = "counter";
+    public const string OfficerPassword = "officer-test-pw";
+    public const string AdminUsername = "rmc-admin";
+    public const string AdminPassword = "admin-test-pw";
 }
