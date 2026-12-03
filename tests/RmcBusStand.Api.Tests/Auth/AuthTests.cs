@@ -108,6 +108,8 @@ public class AuthTests : IDisposable
         var second = (await refreshed.Content.ReadFromJsonAsync<Tokens>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))!;
         Assert.NotEqual(first.RefreshToken, second.RefreshToken);
 
+        // Past the 60 s grace window the old token is dead.
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddSeconds(61);
         var reuse = await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken = first.RefreshToken });
         Assert.Equal(HttpStatusCode.Unauthorized, reuse.StatusCode);
         Assert.Equal("UNAUTHORIZED", await CodeOf(reuse));
@@ -117,7 +119,59 @@ public class AuthTests : IDisposable
         Assert.NotNull(old.RevokedAt);
         var current = await db.RefreshTokens.SingleAsync(t => t.TokenHash == TokenService.HashToken(second.RefreshToken));
         Assert.Null(current.RevokedAt);
-        Assert.Equal(_factory.Clock.UtcNow.AddDays(30), current.ExpiresAt);
+        Assert.Equal(_factory.Clock.UtcNow.AddSeconds(-61).AddDays(30), current.ExpiresAt);
+    }
+
+    private async Task<HttpResponseMessage> RefreshAsync(string refreshToken) =>
+        await _client.PostAsJsonAsync("/api/auth/refresh", new { refreshToken });
+
+    private static async Task<Tokens> TokensOf(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<Tokens>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))!;
+    }
+
+    [Fact]
+    public async Task Previous_refresh_token_within_60_s_returns_the_successor_of_the_current_pair()
+    {
+        var t1 = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "grace-device");
+        var t2 = await TokensOf(await RefreshAsync(t1.RefreshToken)); // the phone never saw this response
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddSeconds(60);
+
+        var t3 = await TokensOf(await RefreshAsync(t1.RefreshToken));
+
+        Assert.NotEqual(t2.RefreshToken, t3.RefreshToken);
+        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/test/officer-only", t3.AccessToken)).StatusCode);
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var second = await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.TokenHash == TokenService.HashToken(t2.RefreshToken));
+            var third = await db.RefreshTokens.AsNoTracking().SingleAsync(t => t.TokenHash == TokenService.HashToken(t3.RefreshToken));
+            Assert.Equal((_factory.Clock.UtcNow, third.Id), (second.RevokedAt, second.ReplacedById));
+            Assert.Equal(("grace-device", null), (third.DeviceId, third.RevokedAt));
+        }
+
+        // t1 was the token before t2, which is now spent: t1 is no longer the previous token.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await RefreshAsync(t1.RefreshToken)).StatusCode);
+        // Rotation of the current token is unchanged.
+        await TokensOf(await RefreshAsync(t3.RefreshToken));
+    }
+
+    [Fact]
+    public async Task Previous_refresh_token_after_61_s_or_after_logout_is_rejected()
+    {
+        var late = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "grace-late");
+        await TokensOf(await RefreshAsync(late.RefreshToken));
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddSeconds(61);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await RefreshAsync(late.RefreshToken)).StatusCode);
+
+        // The successor was revoked by logout, so there is no current pair to continue.
+        var t1 = await LoginOkAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword, "grace-logout");
+        var t2 = await TokensOf(await RefreshAsync(t1.RefreshToken));
+        var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout") { Content = JsonContent.Create(new { refreshToken = t2.RefreshToken }) };
+        logout.Headers.Authorization = new AuthenticationHeaderValue("Bearer", t2.AccessToken);
+        Assert.Equal(HttpStatusCode.NoContent, (await _client.SendAsync(logout)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await RefreshAsync(t1.RefreshToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await RefreshAsync(t2.RefreshToken)).StatusCode);
     }
 
     [Fact]

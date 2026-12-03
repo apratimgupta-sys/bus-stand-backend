@@ -9,5 +9,8 @@ public class RefreshToken
     public string DeviceId { get; set; } = string.Empty;
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
+
+    /// <summary>The token issued when this one was rotated; null if it was revoked any other way.</summary>
+    public Guid? ReplacedById { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }

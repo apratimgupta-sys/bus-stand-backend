@@ -19,6 +19,9 @@ public sealed class TokenService
     public static readonly TimeSpan AccessLifetime = TimeSpan.FromMinutes(30);
     public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
 
+    /// <summary>How long after its rotation the previous refresh token is still honoured (a lost response).</summary>
+    public static readonly TimeSpan ReuseGrace = TimeSpan.FromSeconds(60);
+
     private readonly AppDbContext _db;
     private readonly IClock _clock;
     private readonly AuthOptions _options;
@@ -35,7 +38,9 @@ public sealed class TokenService
     public static string HashToken(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    public async Task<TokenPair> IssueAsync(User user, string deviceId)
+    public Task<TokenPair> IssueAsync(User user, string deviceId) => IssueAsync(user, deviceId, Guid.CreateVersion7());
+
+    private async Task<TokenPair> IssueAsync(User user, string deviceId, Guid refreshTokenId)
     {
         var now = _clock.UtcNow;
         var accessExpiry = now + AccessLifetime;
@@ -58,7 +63,7 @@ public sealed class TokenService
         var refreshToken = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         _db.RefreshTokens.Add(new RefreshToken
         {
-            Id = Guid.CreateVersion7(),
+            Id = refreshTokenId,
             UserId = user.Id,
             TokenHash = HashToken(refreshToken),
             DeviceId = deviceId,
@@ -70,7 +75,13 @@ public sealed class TokenService
         return new TokenPair(accessToken, refreshToken, user.Role, accessExpiry);
     }
 
-    /// <summary>Revokes the presented refresh token and issues a new pair; null if the token is unusable.</summary>
+    /// <summary>
+    /// Revokes the presented refresh token and issues a new pair; null if the token is unusable.
+    /// One exception to strict rotation: the immediately previous token (rotated at most
+    /// <see cref="ReuseGrace"/> ago, its successor still current) rotates that successor instead,
+    /// so a phone that lost the refresh response is not logged out. Tokens revoked by logout or a
+    /// password change have no successor and get no grace.
+    /// </summary>
     public async Task<TokenPair?> RotateAsync(string refreshToken)
     {
         var now = _clock.UtcNow;
@@ -78,17 +89,30 @@ public sealed class TokenService
 
         var stored = await _db.RefreshTokens.Include(t => t.User)
             .SingleOrDefaultAsync(t => t.TokenHash == hash);
-        if (stored is null || stored.RevokedAt is not null || stored.ExpiresAt <= now || !stored.User.IsActive)
+        if (stored is null || stored.ExpiresAt <= now || !stored.User.IsActive)
             return null;
+        if (stored.RevokedAt is null)
+            return await RotateCurrentAsync(stored, now);
 
+        if (stored.ReplacedById is not { } successorId || now - stored.RevokedAt.Value > ReuseGrace)
+            return null;
+        var successor = await _db.RefreshTokens.Include(t => t.User).SingleOrDefaultAsync(t => t.Id == successorId);
+        if (successor is null || successor.RevokedAt is not null || successor.ExpiresAt <= now)
+            return null;
+        return await RotateCurrentAsync(successor, now);
+    }
+
+    private async Task<TokenPair?> RotateCurrentAsync(RefreshToken current, DateTimeOffset now)
+    {
         // Conditional update so two concurrent refreshes cannot both win.
+        var nextId = Guid.CreateVersion7();
         var revoked = await _db.RefreshTokens
-            .Where(t => t.Id == stored.Id && t.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
+            .Where(t => t.Id == current.Id && t.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now).SetProperty(t => t.ReplacedById, nextId));
         if (revoked == 0)
             return null;
 
-        return await IssueAsync(stored.User, stored.DeviceId);
+        return await IssueAsync(current.User, current.DeviceId, nextId);
     }
 
     /// <summary>Revokes a refresh token that belongs to the given user. Unknown tokens are ignored.</summary>
