@@ -1,4 +1,6 @@
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using RmcBusStand.Api.Data;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -8,6 +10,7 @@ namespace RmcBusStand.Api.Tests.Infrastructure;
 /// Provides a PostgreSQL database for the test run.
 /// If TEST_PG_CONNECTION is set, a uniquely named database is created on that server
 /// and dropped on dispose. Otherwise a postgres:16 container is started with Testcontainers.
+/// EF Core migrations are applied once the database exists.
 /// </summary>
 public sealed class PostgresFixture : IAsyncLifetime
 {
@@ -34,12 +37,23 @@ public sealed class PostgresFixture : IAsyncLifetime
             await create.ExecuteNonQueryAsync();
 
             ConnectionString = WithDatabase(builder, _databaseName);
-            return;
+        }
+        else
+        {
+            _container = new PostgreSqlBuilder("postgres:16").Build();
+            await _container.StartAsync();
+            ConnectionString = _container.GetConnectionString();
         }
 
-        _container = new PostgreSqlBuilder("postgres:16").Build();
-        await _container.StartAsync();
-        ConnectionString = _container.GetConnectionString();
+        await using var db = CreateDbContext();
+        await db.Database.MigrateAsync();
+    }
+
+    public AppDbContext CreateDbContext()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        AppDbContext.Configure(options, ConnectionString);
+        return new AppDbContext(options.Options);
     }
 
     public async Task DisposeAsync()
