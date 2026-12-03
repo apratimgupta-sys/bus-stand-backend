@@ -761,7 +761,126 @@ public class PushTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, atCap.StatusCode);
     }
 
+    [Fact]
+    public async Task Entry_made_at_23_58_IST_and_pushed_at_00_01_IST_stays_on_the_earlier_day()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, entryId) = (NewId(), NewId(), NewId());
+        var madeAt = new DateTimeOffset(2026, 12, 3, 18, 28, 0, TimeSpan.Zero); // 23:58 IST, 3 Dec
+        _factory.Clock.UtcNow = madeAt;
+        await PushAsync(Payload(officers: [Officer(officerId, $"Pankaj {suffix}")], buses: [Bus(busId, $"JH22{suffix}")]));
+
+        _factory.Clock.UtcNow = new DateTimeOffset(2026, 12, 3, 18, 31, 0, TimeSpan.Zero); // 00:01 IST, 4 Dec
+        _officerToken = null;
+        var results = await PushAsync(Payload(entries: [Create(entryId, busId, officerId, tickets: 30, amountPaise: 90_000, deviceCreatedAt: madeAt)]));
+
+        Assert.Equal([new Result(entryId, "accepted", null, null)], results);
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var entry = await db.Entries.AsNoTracking().SingleAsync(e => e.Id == entryId);
+            Assert.Equal((Today, false), (entry.BusinessDate, entry.ClockSuspect));
+            var summaries = await db.DailyBusSummaries.AsNoTracking().Where(x => x.BusId == busId).ToListAsync();
+            var summary = Assert.Single(summaries);
+            Assert.Equal((Today, 1, 30, 900.00m), (summary.BusinessDate, summary.EntryCount, summary.TicketsTotal, summary.AmountTotal));
+        }
+
+        var pull = await PullAsync();
+        Assert.Equal("2026-12-04", pull.GetProperty("businessDate").GetString());
+        var pulled = Assert.Single(pull.GetProperty("entries").EnumerateArray(), e => e.GetProperty("id").GetGuid() == entryId);
+        Assert.Equal(("2026-12-03", 30), (pulled.GetProperty("businessDate").GetString(), pulled.GetProperty("tickets").GetInt32()));
+
+        // It now belongs to yesterday, so the counter can no longer change it.
+        var edit = await PushAsync(Payload(entries: [Update(entryId, null, 31, null)]));
+        Assert.Equal([new Result(entryId, "rejected", null, "DAY_LOCKED")], edit);
+    }
+
+    [Fact]
+    public async Task Summary_matches_a_rebuild_from_entries_after_mixed_create_edit_move_and_void()
+    {
+        var suffix = Suffix();
+        var (officerId, busA, busB, e1, e2, e3, e4, e5) = (NewId(), NewId(), NewId(), NewId(), NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(
+            officers: [Officer(officerId, $"Ravi {suffix}")],
+            buses: [Bus(busA, $"JH23A{suffix}", busType: 2), Bus(busB, $"JH23B{suffix}", busType: 1)],
+            entries:
+            [
+                Create(e1, busA, officerId, tickets: 10, amountPaise: 30_000),
+                Create(e2, busA, officerId, tickets: 20, amountPaise: 60_000),
+                Create(e3, busB, officerId, tickets: 5, amountPaise: 15_050),
+                Create(e4, busA, officerId, tickets: 7, amountPaise: 21_000, deviceCreatedAt: _factory.Clock.UtcNow.AddDays(-1)),
+            ]));
+        var changes = await PushAsync(Payload(entries:
+        [
+            Update(e1, null, tickets: 12, amountPaise: 36_000),
+            Update(e2, busB, tickets: null, amountPaise: null),
+            Void(e3, "Entered twice"),
+            Create(e5, busB, officerId, tickets: 3, amountPaise: 9_000),
+            Update(e5, busA, tickets: 4, amountPaise: 12_000),
+        ]));
+        Assert.All(changes, r => Assert.Equal("accepted", r.Status));
+        var buses = new[] { busA, busB };
+
+        var expected = new[]
+        {
+            (Today.AddDays(-1), busA, (short)2, 1, 7, 210.00m),
+            (Today, busA, (short)2, 2, 16, 480.00m),
+            (Today, busB, (short)1, 1, 20, 600.00m),
+        }.OrderBy(r => r.Item1).ThenBy(r => r.Item2).ToList();
+        var summary = await SummaryRowsAsync(buses);
+        Assert.Equal(expected, summary);
+        Assert.Equal(await GroupedEntriesAsync(buses), summary);
+
+        // The runbook script rebuilds the same rows from entries.
+        await using (var connection = new NpgsqlConnection(_postgres.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var rebuild = new NpgsqlCommand(await File.ReadAllTextAsync(RepoFile("backend", "scripts", "rebuild-daily-summary.sql")), connection);
+            await rebuild.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(expected, await SummaryRowsAsync(buses));
+    }
+
     // ---- helpers ----
+
+    private async Task<List<(DateOnly, Guid, short, int, int, decimal)>> SummaryRowsAsync(Guid[] buses) =>
+        await RowsAsync("""
+            SELECT business_date, bus_id, bus_type, entry_count, tickets_total, amount_total
+            FROM daily_bus_summary WHERE bus_id = ANY(@ids) ORDER BY business_date, bus_id
+            """, buses);
+
+    private async Task<List<(DateOnly, Guid, short, int, int, decimal)>> GroupedEntriesAsync(Guid[] buses) =>
+        await RowsAsync("""
+            SELECT business_date, bus_id,
+                   (array_agg(bus_type_snapshot ORDER BY server_received_at DESC, id DESC))[1],
+                   count(*)::int, sum(tickets)::int, sum(amount)
+            FROM entries WHERE NOT is_voided AND bus_id = ANY(@ids)
+            GROUP BY business_date, bus_id ORDER BY business_date, bus_id
+            """, buses);
+
+    private async Task<List<(DateOnly, Guid, short, int, int, decimal)>> RowsAsync(string sql, Guid[] buses)
+    {
+        await using var connection = new NpgsqlConnection(_postgres.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("ids", buses);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<(DateOnly, Guid, short, int, int, decimal)>();
+        while (await reader.ReadAsync())
+            rows.Add((reader.GetFieldValue<DateOnly>(0), reader.GetGuid(1), reader.GetInt16(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetDecimal(5)));
+        return rows;
+    }
+
+    /// <summary>A file in the repository, found by walking up from the test assembly directory.</summary>
+    private static string RepoFile(params string[] parts)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine([dir.FullName, .. parts]);
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        throw new FileNotFoundException(string.Join('/', parts) + " not found above " + AppContext.BaseDirectory);
+    }
 
     private static Guid NewId() => Guid.CreateVersion7();
 
