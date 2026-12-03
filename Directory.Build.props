@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- Every restore is pinned by the committed packages.lock.json; CI and the image restore with locked mode. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>
