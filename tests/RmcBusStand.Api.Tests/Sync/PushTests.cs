@@ -535,8 +535,12 @@ public class PushTests : IDisposable
     {
         var suffix = Suffix();
         var (officerId, busId, good, faulty) = (NewId(), NewId(), NewId(), NewId());
+        var logger = new CapturingLogger<PushProcessor>();
         await using var faulted = _factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
-            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(new FaultOnParameter(faulty)))));
+        {
+            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(new FaultOnParameter(faulty)));
+            services.AddSingleton<ILogger<PushProcessor>>(logger);
+        }));
         using var client = faulted.CreateClient();
         _officerToken = await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
 
@@ -557,6 +561,73 @@ public class PushTests : IDisposable
         Assert.False(await db.Buses.AnyAsync(b => b.Id == busId));
         Assert.False(await db.Entries.AnyAsync(e => e.Id == good || e.Id == faulty));
         Assert.False(await db.AuditLogs.AnyAsync(a => a.EntityId == officerId || a.EntityId == busId || a.EntityId == good));
+        // The error log names the item that broke the push, so a stuck phone can be diagnosed.
+        var error = Assert.Single(logger.Lines, l => l.Level == LogLevel.Error);
+        Assert.Equal((faulty, "device-1"), (error.Values.GetValueOrDefault("ItemId"), error.Values.GetValueOrDefault("DeviceId")));
+    }
+
+    [Fact]
+    public async Task Data_exception_class_22_is_rejected_VALIDATION_and_the_rest_are_kept()
+    {
+        var suffix = Suffix();
+        var (bad, good) = (NewId(), NewId());
+
+        // PostgreSQL text cannot hold U+0000: the insert fails with SQLSTATE 22021.
+        var results = await PushAsync(Payload(officers: [Officer(bad, $"Ram\u0000esh {suffix}"), Officer(good, $"Ramesh {suffix}")]));
+
+        Assert.Equal([new Result(bad, "rejected", null, "VALIDATION"), new Result(good, "accepted", null, null)], results);
+        await using var db = _postgres.CreateDbContext();
+        Assert.False(await db.Officers.AnyAsync(o => o.Id == bad));
+        var stored = await db.RejectedItems.AsNoTracking().SingleAsync(r => r.ItemId == bad);
+        using var payload = JsonDocument.Parse(stored.Payload);
+        Assert.Equal($"Ram\uFFFDesh {suffix}", payload.RootElement.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Constraint_violation_class_23_is_rejected_VALIDATION_and_the_rest_are_kept()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, good, faulty) = (NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(officers: [Officer(officerId, $"Ashok {suffix}")], buses: [Bus(busId, $"JH20{suffix}")]));
+        await using var faulted = _factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(
+                new FaultOnParameter(faulty, () => new PostgresException("injected", "ERROR", "ERROR", PostgresErrorCodes.CheckViolation))))));
+        using var client = faulted.CreateClient();
+
+        var response = await PushRawAsync(Payload(entries: [Create(faulty, busId, officerId), Create(good, busId, officerId)]), client: client);
+
+        var results = await ResultsJsonAsync(response);
+        Assert.Equal([("rejected", "VALIDATION"), ("accepted", (string?)null)],
+            results.Select(r => (r.GetProperty("status").GetString(), r.TryGetProperty("code", out var c) ? c.GetString() : null)));
+        await using var db = _postgres.CreateDbContext();
+        Assert.False(await db.Entries.AnyAsync(e => e.Id == faulty));
+        Assert.True(await db.Entries.AnyAsync(e => e.Id == good));
+        Assert.True(await db.RejectedItems.AnyAsync(r => r.ItemId == faulty && r.Code == "VALIDATION"));
+    }
+
+    [Fact]
+    public async Task Second_unique_violation_on_the_same_item_aborts_the_push_with_503_RETRY()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, good, faulty) = (NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(officers: [Officer(officerId, $"Bharat {suffix}")], buses: [Bus(busId, $"JH21{suffix}")]));
+        var attempts = 0;
+        await using var faulted = _factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(new FaultOnParameter(faulty, () =>
+            {
+                Interlocked.Increment(ref attempts);
+                return new PostgresException("injected", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation);
+            })))));
+        using var client = faulted.CreateClient();
+
+        var response = await PushRawAsync(Payload(entries: [Create(good, busId, officerId), Create(faulty, busId, officerId)]), client: client);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("RETRY", await CodeOf(response));
+        Assert.Equal(2, attempts);
+        await using var db = _postgres.CreateDbContext();
+        Assert.False(await db.Entries.AnyAsync(e => e.Id == good || e.Id == faulty));
+        Assert.False(await db.RejectedItems.AnyAsync(r => r.ItemId == faulty));
     }
 
     [Fact]
@@ -802,16 +873,21 @@ public class PushTests : IDisposable
             await db.DailyBusSummaries.CountAsync());
     }
 
-    /// <summary>Throws a non-Postgres exception for any command that carries the given id as a parameter.</summary>
-    private sealed class FaultOnParameter(Guid id) : DbCommandInterceptor
+    /// <summary>
+    /// Throws for any entry insert that carries the given id as a parameter: by default a
+    /// non-Postgres exception (a server bug), or the given fault.
+    /// </summary>
+    private sealed class FaultOnParameter(Guid id, Func<Exception>? fault = null) : DbCommandInterceptor
     {
+        private Exception Fault() => fault?.Invoke() ?? new InvalidOperationException("injected fault");
+
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default) =>
-            Carries(command) ? throw new InvalidOperationException("injected fault") : base.ReaderExecutingAsync(command, eventData, result, ct);
+            Carries(command) ? throw Fault() : base.ReaderExecutingAsync(command, eventData, result, ct);
 
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken ct = default) =>
-            Carries(command) ? throw new InvalidOperationException("injected fault") : base.NonQueryExecutingAsync(command, eventData, result, ct);
+            Carries(command) ? throw Fault() : base.NonQueryExecutingAsync(command, eventData, result, ct);
 
         private bool Carries(DbCommand command) =>
             command.CommandText.Contains("INSERT INTO entries", StringComparison.OrdinalIgnoreCase)

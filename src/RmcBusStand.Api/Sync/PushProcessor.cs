@@ -35,6 +35,9 @@ public sealed partial class PushProcessor
     private readonly IClock _clock;
     private readonly ILogger<PushProcessor> _logger;
 
+    /// <summary>The item being applied, for the abort log.</summary>
+    private Guid? _currentItemId;
+
     public PushProcessor(AppDbContext db, MasterWriter masters, EntryWriter entries, IClock clock, ILogger<PushProcessor> logger)
     {
         _db = db;
@@ -58,6 +61,7 @@ public sealed partial class PushProcessor
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             _db.ChangeTracker.Clear();
+            _currentItemId = null;
             try
             {
                 await using var tx = await _db.Database.BeginTransactionAsync(ct);
@@ -90,7 +94,8 @@ public sealed partial class PushProcessor
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _logger.LogError(ex, "Push from {DeviceId} aborted and rolled back; the device must resend", deviceId);
+                _logger.LogError(ex, "Push from {DeviceId} aborted at item {ItemId} and rolled back; the device must resend",
+                    deviceId, _currentItemId);
                 return null;
             }
         }
@@ -106,6 +111,7 @@ public sealed partial class PushProcessor
     /// </summary>
     private async Task<ItemResult> RunItemAsync(PushItem item, string deviceId, Func<Task<ItemResult>> work, CancellationToken ct)
     {
+        _currentItemId = item.Id;
         var result = await RunInSavepointAsync(item, deviceId, work, ct);
         if (result.Status == ItemResult.RejectedStatus)
             await RecordRejectedAsync(item, result.Code ?? Validation, deviceId, ct);
