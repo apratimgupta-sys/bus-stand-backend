@@ -615,6 +615,49 @@ public class PushTests : IDisposable
         Assert.DoesNotContain(logger.Lines, l => l.Message.Contains(regNo) || l.Message.Contains(officerName) || l.Message.Contains("987654"));
     }
 
+    [Fact]
+    public async Task Merge_into_a_deactivated_officer_or_bus_reactivates_it_and_audits_MasterUpdate()
+    {
+        var suffix = Suffix();
+        var (officerId, busId, officerAgain, busAgain) = (NewId(), NewId(), NewId(), NewId());
+        await PushAsync(Payload(officers: [Officer(officerId, $"Rakesh Kumar {suffix}")], buses: [Bus(busId, $"JH19{suffix}")]));
+        await using (var db = _postgres.CreateDbContext())
+        {
+            await db.Officers.Where(o => o.Id == officerId).ExecuteUpdateAsync(u => u.SetProperty(o => o.IsActive, false));
+            await db.Buses.Where(b => b.Id == busId).ExecuteUpdateAsync(u => u.SetProperty(b => b.IsActive, false));
+        }
+        _factory.Clock.UtcNow = _factory.Clock.UtcNow.AddMinutes(5);
+
+        var results = await PushAsync(Payload(
+            officers: [Officer(officerAgain, $"rakesh kumar {suffix.ToLowerInvariant()}")],
+            buses: [Bus(busAgain, $"jh-19 {suffix.ToLowerInvariant()}")]));
+
+        Assert.Equal([new Result(officerAgain, "merged", officerId, null), new Result(busAgain, "merged", busId, null)], results);
+        await using (var db = _postgres.CreateDbContext())
+        {
+            var officer = await db.Officers.AsNoTracking().SingleAsync(o => o.Id == officerId);
+            var bus = await db.Buses.AsNoTracking().SingleAsync(b => b.Id == busId);
+            Assert.Equal((true, _factory.Clock.UtcNow), (officer.IsActive, officer.UpdatedAt));
+            Assert.Equal((true, _factory.Clock.UtcNow), (bus.IsActive, bus.UpdatedAt));
+            foreach (var (entity, id) in new[] { ("Officer", officerId), ("Bus", busId) })
+            {
+                var audit = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.Entity == entity && a.EntityId == id && a.Action == "MasterUpdate");
+                Assert.Equal(("""{"isActive":false}""", """{"isActive":true}""", "Officer", "device-1"),
+                    (audit.OldValues.Replace(" ", ""), audit.NewValues.Replace(" ", ""), audit.ActorRole, audit.DeviceId));
+            }
+        }
+
+        var pull = await PullAsync();
+        Assert.Contains(pull.GetProperty("officers").EnumerateArray(), o => o.GetProperty("id").GetGuid() == officerId);
+        Assert.Contains(pull.GetProperty("buses").EnumerateArray(),
+            b => b.GetProperty("id").GetGuid() == busId && b.GetProperty("isActive").GetBoolean());
+
+        // A merge into an active record adds no MasterUpdate.
+        await PushAsync(Payload(officers: [Officer(NewId(), $"RAKESH KUMAR {suffix}")]));
+        await using (var db = _postgres.CreateDbContext())
+            Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.EntityId == officerId && a.Action == "MasterUpdate"));
+    }
+
     // ---- helpers ----
 
     private static Guid NewId() => Guid.CreateVersion7();
@@ -651,6 +694,17 @@ public class PushTests : IDisposable
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/sync/push") { Content = JsonContent.Create(payload) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return await (client ?? _client).SendAsync(request);
+    }
+
+    private async Task<JsonElement> PullAsync()
+    {
+        _officerToken ??= await LoginAsync(TestAuth.OfficerUsername, TestAuth.OfficerPassword);
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _officerToken);
+        var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return doc.RootElement.Clone();
     }
 
     private static async Task<List<JsonElement>> ResultsJsonAsync(HttpResponseMessage response)

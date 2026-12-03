@@ -9,8 +9,9 @@ namespace RmcBusStand.Api.Sync;
 
 /// <summary>
 /// Creates device-made buses and officers idempotently. A record whose key (reg_key / name_key)
-/// already exists under another id is not inserted: its id becomes an alias of the existing one.
-/// Runs inside the caller's transaction and saves, but never commits.
+/// already exists under another id is not inserted: its id becomes an alias of the existing one,
+/// and an existing record that admin had deactivated is reactivated (the counter is using it
+/// again). Runs inside the caller's transaction and saves, but never commits.
 /// </summary>
 public sealed class MasterWriter
 {
@@ -42,11 +43,18 @@ public sealed class MasterWriter
         if (id == Guid.Empty || regKey.Length == 0 || busType is not ((int)BusType.Intrastate or (int)BusType.Interstate))
             return ItemResult.Rejected(id, Validation);
 
-        var existing = await _db.Buses.Where(b => b.RegKey == regKey).Select(b => (Guid?)b.Id).SingleOrDefaultAsync(ct);
-        if (existing is { } canonicalId)
+        var existing = await _db.Buses.SingleOrDefaultAsync(b => b.RegKey == regKey, ct);
+        if (existing is not null)
         {
+            var canonicalId = existing.Id;
             _db.BusAliases.Add(new BusAlias { AliasId = id, BusId = canonicalId });
             _audit.Add("Bus", canonicalId, "BusMerge", null, new { aliasId = id, regNo = trimmed, busType }, actor, null);
+            if (!existing.IsActive)
+            {
+                existing.IsActive = true;
+                existing.UpdatedAt = Now;
+                _audit.Add("Bus", canonicalId, "MasterUpdate", new { isActive = false }, new { isActive = true }, actor, null);
+            }
             await _db.SaveChangesAsync(ct);
             return ItemResult.Merged(id, canonicalId);
         }
@@ -81,11 +89,18 @@ public sealed class MasterWriter
         if (id == Guid.Empty || nameKey.Length == 0)
             return ItemResult.Rejected(id, Validation);
 
-        var existing = await _db.Officers.Where(o => o.NameKey == nameKey).Select(o => (Guid?)o.Id).SingleOrDefaultAsync(ct);
-        if (existing is { } canonicalId)
+        var existing = await _db.Officers.SingleOrDefaultAsync(o => o.NameKey == nameKey, ct);
+        if (existing is not null)
         {
+            var canonicalId = existing.Id;
             _db.OfficerAliases.Add(new OfficerAlias { AliasId = id, OfficerId = canonicalId });
             _audit.Add("Officer", canonicalId, "OfficerMerge", null, new { aliasId = id, name = trimmed }, actor, null);
+            if (!existing.IsActive)
+            {
+                existing.IsActive = true;
+                existing.UpdatedAt = Now;
+                _audit.Add("Officer", canonicalId, "MasterUpdate", new { isActive = false }, new { isActive = true }, actor, null);
+            }
             await _db.SaveChangesAsync(ct);
             return ItemResult.Merged(id, canonicalId);
         }
