@@ -3,7 +3,6 @@
 **/TestResults/
 **/.vs/
 **/*.user
-.config/
 .git/
 .gitignore
 Dockerfile

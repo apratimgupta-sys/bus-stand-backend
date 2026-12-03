@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-# Build context: the backend/ directory.  docker build -t rmc-bus-stand-api backend
+# Build context: the backend/ directory.
+#   API:      docker build --target runtime  -t rmc-bus-stand-api backend
+#   Migrator: docker build --target migrator -t rmc-bus-stand-migrator backend
 
 # Image tags are pinned to the SDK in global.json (10.0.404) and the runtime it ships (10.0.15).
 FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
@@ -15,6 +17,23 @@ COPY src/ src/
 RUN dotnet publish src/RmcBusStand.Api/RmcBusStand.Api.csproj \
     -c Release --no-restore -o /app/publish /p:UseAppHost=false
 
+# Migration bundle: one executable that applies every pending EF Core migration (and creates
+# the database if it is missing). Build with --target migrator; run it before the API.
+FROM build AS bundle
+COPY .config/ .config/
+RUN dotnet tool restore
+RUN dotnet tool run dotnet-ef migrations bundle \
+    --project src/RmcBusStand.Api/RmcBusStand.Api.csproj \
+    --configuration Release --output /app/efbundle
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.15 AS migrator
+WORKDIR /app
+COPY --from=bundle /app/efbundle ./efbundle
+USER $APP_UID
+# Reads ConnectionStrings__Default, or pass --connection "<connection string>".
+ENTRYPOINT ["./efbundle"]
+
+# The API (the default target, so it stays last).
 FROM mcr.microsoft.com/dotnet/aspnet:10.0.15 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish ./
