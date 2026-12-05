@@ -102,6 +102,13 @@ New migrations: `dotnet tool run dotnet-ef migrations add <Name> --project src/R
 
 For Supabase, use the session pooler (port 5432) or the direct connection, not the transaction pooler (6543).
 
+## Staging (Supabase)
+
+1. Copy `backend/.env.staging.example` to `backend/.env.staging` and fill it in. The file is git-ignored.
+2. Apply the migrations: `backend/scripts/staging.sh migrate`
+3. Check what's applied (needs `psql`): `backend/scripts/staging.sh check`
+4. Run the API locally against staging: `backend/scripts/staging.sh run` (listens on port 8080; the officer and admin logins are created on first start).
+
 ## Rebuilding the daily summary
 
 `daily_bus_summary` is a read model kept in step with `entries` on every write. To
