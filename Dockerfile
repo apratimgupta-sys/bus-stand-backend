@@ -3,7 +3,7 @@
 #   API:      docker build --target runtime  -t rmc-bus-stand-api backend
 #   Migrator: docker build --target migrator -t rmc-bus-stand-migrator backend
 
-# Image tags are pinned to the SDK in global.json (10.0.404) and the runtime it ships (10.0.15).
+# Image tags are pinned to SDK 10.0.404 (global.json accepts any 10.0.4xx) and the runtime it ships (10.0.15).
 FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
 WORKDIR /src
 
