@@ -26,7 +26,7 @@ ASP.NET Core 10 API for the bus stand MIS, backed by PostgreSQL 16.
 ## Run PostgreSQL locally
 
 ```sh
-docker compose -f backend/docker-compose.yml up -d
+docker compose -f docker-compose.yml up -d
 ```
 
 The server listens on `localhost:5432` with user `postgres` and password `postgres`.
@@ -37,7 +37,6 @@ Tests use the server named in `TEST_PG_CONNECTION`. Each run creates its own
 database and drops it afterwards.
 
 ```sh
-cd backend
 export TEST_PG_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=postgres"
 dotnet restore RmcBusStand.sln --locked-mode
 dotnet test RmcBusStand.sln --no-restore
@@ -84,7 +83,7 @@ start otherwise.
 On a deploy host, use the migrator image; it needs no SDK and no repository:
 
 ```sh
-docker build --target migrator -t rmc-bus-stand-migrator backend
+docker build --target migrator -t rmc-bus-stand-migrator .
 docker run --rm -e ConnectionStrings__Default="<connection string>" rmc-bus-stand-migrator
 ```
 
@@ -93,7 +92,6 @@ The bundle also accepts `--connection "<connection string>"`.
 From a developer machine with the SDK:
 
 ```sh
-cd backend
 dotnet tool restore
 dotnet tool run dotnet-ef database update --project src/RmcBusStand.Api --connection "<connection string>"
 ```
@@ -104,10 +102,10 @@ For Supabase, use the session pooler (port 5432) or the direct connection, not t
 
 ## Staging (Supabase)
 
-1. Copy `backend/.env.staging.example` to `backend/.env.staging` and fill it in. The file is git-ignored.
-2. Apply the migrations: `backend/scripts/staging.sh migrate`
-3. Check what's applied (needs `psql`): `backend/scripts/staging.sh check`
-4. Run the API locally against staging: `backend/scripts/staging.sh run` (listens on port 8080; the officer and admin logins are created on first start).
+1. Copy `.env.staging.example` to `.env.staging` and fill it in. The file is git-ignored.
+2. Apply the migrations: `scripts/staging.sh migrate`
+3. Check what's applied (needs `psql`): `scripts/staging.sh check`
+4. Run the API locally against staging: `scripts/staging.sh run` (listens on port 8080; the officer and admin logins are created on first start).
 
 ## Rebuilding the daily summary
 
@@ -116,7 +114,7 @@ rebuild it from `entries` (for example after a manual data fix), run with the AP
 stopped:
 
 ```sh
-psql "<connection string>" -v ON_ERROR_STOP=1 -f backend/scripts/rebuild-daily-summary.sql
+psql "<connection string>" -v ON_ERROR_STOP=1 -f scripts/rebuild-daily-summary.sql
 ```
 
 ## Health
@@ -126,7 +124,7 @@ psql "<connection string>" -v ON_ERROR_STOP=1 -f backend/scripts/rebuild-daily-s
 ## Container
 
 ```sh
-docker build --target runtime -t rmc-bus-stand-api backend
+docker build --target runtime -t rmc-bus-stand-api .
 docker run -p 8080:8080 -e ConnectionStrings__Default=... -e Auth__JwtKey=... \
   -e Auth__OfficerUsername=... -e Auth__OfficerPassword=... \
   -e Auth__AdminUsername=... -e Auth__AdminPassword=... rmc-bus-stand-api

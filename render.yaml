@@ -1,0 +1,34 @@
+# Render Blueprint for the RMC Bus Stand API (staging).
+# Secrets are marked sync: false; Render asks for them when the Blueprint is first applied.
+services:
+  - type: web
+    name: rmc-bus-stand-api
+    runtime: docker
+    region: singapore
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Staging
+      - key: PORT
+        value: "8080"
+      # Render's proxy reaches the container from a private address; trusting the
+      # private ranges lets the login rate limiter see each phone's real IP.
+      - key: ForwardedHeaders__KnownNetworks
+        value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      - key: ConnectionStrings__Default
+        sync: false
+      - key: Auth__JwtKey
+        sync: false
+      - key: Auth__OfficerUsername
+        value: counter
+      - key: Auth__OfficerPassword
+        sync: false
+      - key: Auth__AdminUsername
+        value: admin
+      - key: Auth__AdminPassword
+        sync: false

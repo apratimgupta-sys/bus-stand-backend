@@ -1,0 +1,9 @@
+bin/
+obj/
+*.user
+.vs/
+TestResults/
+
+# Local secrets (never commit)
+.env*
+!.env.staging.example

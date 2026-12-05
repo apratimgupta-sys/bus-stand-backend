@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_PG_CONNECTION: "Host=localhost;Port=5432;Username=postgres;Password=postgres"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore (locked)
+        run: dotnet restore RmcBusStand.sln --locked-mode
+
+      - name: Test backend
+        run: dotnet test RmcBusStand.sln --no-restore
+
+  # Builds both images, migrates a fresh database with the bundle, starts the API and checks /health.
+  docker:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Throwaway values for this job only.
+      DB: "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=rmc_bus_stand"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API image
+        run: docker build --target runtime -t rmc-bus-stand-api .
+
+      - name: Build migrator image
+        run: docker build --target migrator -t rmc-bus-stand-migrator .
+
+      - name: Migrate a fresh database
+        run: docker run --rm --network host -e ConnectionStrings__Default="$DB" rmc-bus-stand-migrator
+
+      - name: Start the API and check /health
+        run: |
+          docker run -d --name api --network host \
+            -e ConnectionStrings__Default="$DB" \
+            -e Auth__JwtKey=ci-only-jwt-key-ci-only-jwt-key-0123456789 \
+            -e Auth__OfficerUsername=ci-officer -e Auth__OfficerPassword=ci-officer-pw \
+            -e Auth__AdminUsername=ci-admin -e Auth__AdminPassword=ci-admin-pw \
+            rmc-bus-stand-api
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs api
+          exit 1
+

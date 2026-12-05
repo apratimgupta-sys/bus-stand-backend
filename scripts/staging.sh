@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Staging helper for the API against Supabase.
-#   backend/scripts/staging.sh migrate   apply EF Core migrations to the staging database
-#   backend/scripts/staging.sh run       start the API locally on port 8080 against staging
-#   backend/scripts/staging.sh check     list applied migrations (needs psql)
-# Settings come from backend/.env.staging (see backend/.env.staging.example).
+#   scripts/staging.sh migrate   apply EF Core migrations to the staging database
+#   scripts/staging.sh run       start the API locally on port 8080 against staging
+#   scripts/staging.sh check     list applied migrations (needs psql)
+# Settings come from .env.staging (see .env.staging.example).
 set -euo pipefail
 
 backend_dir="$(cd "$(dirname "$0")/.." && pwd)"

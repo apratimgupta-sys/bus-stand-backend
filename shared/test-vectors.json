@@ -1,0 +1,52 @@
+{
+  "regKey": [
+    { "input": "jh 01-ab 1234", "expected": "JH01AB1234" },
+    { "input": " JH01ab1234 ", "expected": "JH01AB1234" },
+    { "input": "JH-05/C 7781", "expected": "JH05C7781" },
+    { "input": "jh05c7781", "expected": "JH05C7781" },
+    { "input": "", "expected": "" },
+    { "input": " - / ", "expected": "" },
+    { "input": "JH01\u0905B1234", "expected": "JH01B1234" },
+    { "input": "\u0967\u0968 JH 01", "expected": "JH01" },
+    { "input": "JH01\u00c9AB", "expected": "JH01AB" }
+  ],
+  "nameKey": [
+    { "input": "  Rakesh   KUMAR ", "expected": "rakesh kumar" },
+    { "input": "Rakesh Kumar", "expected": "rakesh kumar" },
+    { "input": "RAKESH\tKUMAR\n SINGH", "expected": "rakesh kumar singh" },
+    { "input": "   ", "expected": "" },
+    { "input": "Rakesh\u00a0\u00a0KUMAR", "expected": "rakesh kumar" },
+    { "input": "Rakesh\u0085Kumar", "expected": "rakesh kumar" },
+    { "input": "\ufeffRakesh\ufeff Kumar\ufeff", "expected": "rakesh kumar" },
+    { "input": "\tRakesh\r\n\tKumar\n", "expected": "rakesh kumar" },
+    { "input": "  \u0930\u093e\u0915\u0947\u0936   \u0915\u0941\u092e\u093e\u0930 ", "expected": "\u0930\u093e\u0915\u0947\u0936 \u0915\u0941\u092e\u093e\u0930" },
+    { "input": "\u2003Rakesh\u3000Kumar\u2028", "expected": "rakesh kumar" }
+  ],
+  "fromUtc": [
+    { "input": "2026-12-03T18:29:59Z", "expected": "2026-12-03" },
+    { "input": "2026-12-03T18:30:00Z", "expected": "2026-12-04" },
+    { "input": "2026-12-03T00:00:00Z", "expected": "2026-12-03" },
+    { "input": "2026-12-31T18:30:00Z", "expected": "2027-01-01" }
+  ],
+  "resolve": [
+    { "deviceCreatedAt": "2026-12-03T10:06:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2026-12-03T10:05:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": false },
+    { "deviceCreatedAt": "2026-12-03T10:05:01Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2026-12-03T07:00:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": false },
+    { "deviceCreatedAt": "2026-12-03T18:29:00Z", "serverNow": "2026-12-03T18:31:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": false },
+    { "deviceCreatedAt": "2026-12-03T18:40:00Z", "serverNow": "2026-12-03T18:31:00Z", "expectedDate": "2026-12-04", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2026-12-03T18:30:00Z", "serverNow": "2026-12-03T18:29:00Z", "expectedDate": "2026-12-04", "expectedClockSuspect": false },
+    { "deviceCreatedAt": "2026-12-03T22:00:00Z", "serverNow": "2026-12-03T18:29:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2026-11-30T10:00:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-11-30", "expectedClockSuspect": false },
+    { "deviceCreatedAt": "2026-11-30T09:59:59Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-11-30", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2026-11-20T08:00:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-11-20", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "1970-01-01T00:00:00Z", "serverNow": "2026-12-03T10:00:00Z", "expectedDate": "2026-12-03", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2025-12-31T18:29:59Z", "serverNow": "2026-01-01T10:00:00Z", "expectedDate": "2026-01-01", "expectedClockSuspect": true },
+    { "deviceCreatedAt": "2025-12-31T18:30:00Z", "serverNow": "2026-01-01T10:00:00Z", "expectedDate": "2026-01-01", "expectedClockSuspect": false }
+  ],
+  "resolveConfig": {
+    "maxDeviceLeadMinutes": 5,
+    "maxDeviceLagHours": 72,
+    "minDeviceTime": "2026-01-01T00:00:00+05:30"
+  }
+}
