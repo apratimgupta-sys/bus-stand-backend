@@ -834,7 +834,7 @@ public class PushTests : IDisposable
         await using (var connection = new NpgsqlConnection(_postgres.ConnectionString))
         {
             await connection.OpenAsync();
-            await using var rebuild = new NpgsqlCommand(await File.ReadAllTextAsync(RepoFile("backend", "scripts", "rebuild-daily-summary.sql")), connection);
+            await using var rebuild = new NpgsqlCommand(await File.ReadAllTextAsync(RepoFile("scripts", "rebuild-daily-summary.sql")), connection);
             await rebuild.ExecuteNonQueryAsync();
         }
         Assert.Equal(expected, await SummaryRowsAsync(buses));
