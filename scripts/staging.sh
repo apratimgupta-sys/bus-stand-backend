@@ -29,6 +29,7 @@ cd "$backend_dir"
 case "${1:-}" in
   migrate)
     dotnet tool restore
+    dotnet restore src/RmcBusStand.Api --locked-mode
     dotnet tool run dotnet-ef database update \
       --project src/RmcBusStand.Api \
       --connection "$ConnectionStrings__Default"
