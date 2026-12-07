@@ -60,6 +60,8 @@ Environment variables:
 - `Auth__AdminUsername`, `Auth__AdminPassword`
 - `ForwardedHeaders__KnownNetworks`: comma-separated CIDRs of the reverse proxy
   (for example `10.0.0.0/8`). When unset, `X-Forwarded-*` headers are ignored.
+- `Cors__AllowedOrigins`: comma-separated exact origins of the web app (for example
+  `https://web.example`; no `*`, no path). When unset, CORS is off.
 - `Entries__MinDeviceTime` (optional): device times before this are treated as a
   reset phone clock (the server's date is used and the entry is flagged
   `clock_suspect`). Default `2026-01-01T00:00:00+05:30`; set it to the go-live date.

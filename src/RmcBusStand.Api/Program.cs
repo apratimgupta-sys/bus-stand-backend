@@ -23,6 +23,7 @@ builder.Services.AddControllers();
 builder.Services.AddBusStandErrors();
 builder.Services.AddBusStandHealth();
 builder.Services.AddBusStandForwardedHeaders(builder.Configuration);
+builder.Services.AddBusStandCors(builder.Configuration);
 builder.Services.AddSingleton<IClock, SystemClock>();
 builder.Services.AddDbContext<AppDbContext>(options =>
     AppDbContext.Configure(options, builder.Configuration.GetConnectionString("Default")));
@@ -40,6 +41,8 @@ builder.Services.AddScoped<MasterAdmin>();
 var app = builder.Build();
 
 app.UseBusStandForwardedHeaders(app.Configuration);
+// Before auth so even 401 responses carry the CORS header and the browser can read them.
+app.UseBusStandCors(app.Configuration);
 app.UseExceptionHandler();
 // Empty error responses (unknown route, wrong method) become problem responses with a code.
 app.UseStatusCodePages();
