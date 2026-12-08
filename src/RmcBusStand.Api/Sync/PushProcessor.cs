@@ -6,12 +6,14 @@ using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
 using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Entries;
+using RmcBusStand.Api.Passes;
 
 namespace RmcBusStand.Api.Sync;
 
 /// <summary>
-/// Applies one push in a single transaction: officers, then buses, then entries, each in its own
-/// savepoint so an item with bad data is rolled back alone and reported as rejected. Any other
+/// Applies one push in a single transaction: officers, then buses, then entries, then vehicles,
+/// then passes (v2), each in its own savepoint so an item with bad data is rolled back alone and
+/// reported as rejected. A push without vehicles and passes is handled exactly as in v1. Any other
 /// failure rolls back the whole push for the device to resend. Resends are safe: every item is
 /// keyed by its device-made id. Every rejected item is logged and stored in rejected_items
 /// (with the item as sent) inside the same transaction, as the server-side recovery trail.
@@ -32,17 +34,20 @@ public sealed partial class PushProcessor
     private readonly AppDbContext _db;
     private readonly MasterWriter _masters;
     private readonly EntryWriter _entries;
+    private readonly PassWriter _passes;
     private readonly IClock _clock;
     private readonly ILogger<PushProcessor> _logger;
 
     /// <summary>The item being applied, for the abort log.</summary>
     private Guid? _currentItemId;
 
-    public PushProcessor(AppDbContext db, MasterWriter masters, EntryWriter entries, IClock clock, ILogger<PushProcessor> logger)
+    public PushProcessor(
+        AppDbContext db, MasterWriter masters, EntryWriter entries, PassWriter passes, IClock clock, ILogger<PushProcessor> logger)
     {
         _db = db;
         _masters = masters;
         _entries = entries;
+        _passes = passes;
         _clock = clock;
         _logger = logger;
     }
@@ -81,6 +86,21 @@ public sealed partial class PushProcessor
                     // A rejected change carries the server's current entry so the phone can show it.
                     if (result.Status == ItemResult.RejectedStatus && e.Op is ("update" or "void"))
                         result = result with { Entry = await CurrentEntryAsync(e.Id, ct) };
+                    results.Add(result);
+                }
+
+                // v2: after every v1 item, so the v1 results keep their positions. Vehicles come
+                // before passes, so a pass on a vehicle merged in this push resolves to the canonical one.
+                foreach (var v in request.Vehicles ?? [])
+                    results.Add(await RunItemAsync(new PushItem(v.Id, "vehicle", "create", v), deviceId,
+                        () => _masters.CreateVehicleAsync(v.Id, v.RegNo, v.VehicleTypeId, v.CreatedAt, masterActor, ct), ct));
+                foreach (var p in request.Passes ?? [])
+                {
+                    var result = await RunItemAsync(new PushItem(p.Id, "pass", OpName(p.Op), p), deviceId,
+                        () => ApplyPassAsync(p, deviceId, ct), ct);
+                    // A rejected change carries the server's current pass so the counter can show it.
+                    if (result.Status == ItemResult.RejectedStatus && p.Op is ("update" or "void"))
+                        result = result with { Pass = await CurrentPassAsync(p.Id, ct) };
                     results.Add(result);
                 }
 
@@ -239,9 +259,10 @@ public sealed partial class PushProcessor
         if (e.OpId is not { } opId || opId == Guid.Empty)
             return ItemResult.Rejected(e.Id, Validation);
 
-        var appliedTo = await _db.AppliedOps.Where(o => o.OpId == opId).Select(o => (Guid?)o.EntryId).SingleOrDefaultAsync(ct);
-        if (appliedTo is { } entryId)
-            return entryId == e.Id ? ItemResult.Duplicate(e.Id) : ItemResult.Rejected(e.Id, Validation);
+        // An op id recorded for a pass has no EntryId: it is another record's op, as in v1.
+        var applied = await _db.AppliedOps.Where(o => o.OpId == opId).Select(o => new { o.EntryId }).SingleOrDefaultAsync(ct);
+        if (applied is not null)
+            return applied.EntryId == e.Id ? ItemResult.Duplicate(e.Id) : ItemResult.Rejected(e.Id, Validation);
 
         var actor = new Actor(Role.Officer, deviceId, await OnDutyOfficerNameAsync(e.OfficerId, ct));
         var result = e.Op == "update"
@@ -278,6 +299,76 @@ public sealed partial class PushProcessor
 
     private async Task<EntryDto?> CurrentEntryAsync(Guid entryId, CancellationToken ct) =>
         (await _db.Entries.AsNoTracking().SingleOrDefaultAsync(x => x.Id == entryId, ct))?.ToDto();
+
+    // ---- v2: vehicle passes (same rules and codes as entries) ----
+
+    private async Task<ItemResult> ApplyPassAsync(PushPass p, string deviceId, CancellationToken ct) =>
+        p.Op switch
+        {
+            "create" => ToItemResult(p.Id, await CreatePassAsync(p, deviceId, ct)),
+            "update" or "void" => await ApplyPassChangeAsync(p, deviceId, ct),
+            _ => ItemResult.Rejected(p.Id, Validation),
+        };
+
+    private async Task<WriteResult> CreatePassAsync(PushPass p, string deviceId, CancellationToken ct)
+    {
+        if (p.Id == Guid.Empty || p.VehicleId is not { } requestedVehicle || p.OfficerId is not { } requestedOfficer
+            || p.VehicleTypeId is not { } typeId || p.FeePaise is not { } feePaise || p.DeviceCreatedAt is not { } createdAt)
+            return WriteResult.Rejected(Validation);
+
+        // Aliases resolve to the canonical record, including a vehicle merged earlier in this push.
+        var vehicleId = await _masters.ResolveVehicleIdAsync(requestedVehicle, ct);
+        var officerId = await _masters.ResolveOfficerIdAsync(requestedOfficer, ct);
+        if (vehicleId is null || officerId is null)
+            return WriteResult.Rejected(Validation);
+
+        var officerName = await _db.Officers.Where(o => o.Id == officerId).Select(o => o.Name).SingleAsync(ct);
+        return await _passes.CreateAsync(
+            new PassCreate(p.Id, vehicleId.Value, officerId.Value, typeId, feePaise, createdAt, deviceId),
+            new Actor(Role.Officer, deviceId, officerName), ct);
+    }
+
+    /// <summary>
+    /// A pass update or void from the counter, applied at most once by <c>opId</c> exactly as for
+    /// entries. Op ids are shared with entries in applied_ops: an op id already recorded for an
+    /// entry or another pass is rejected.
+    /// </summary>
+    private async Task<ItemResult> ApplyPassChangeAsync(PushPass p, string deviceId, CancellationToken ct)
+    {
+        if (p.OpId is not { } opId || opId == Guid.Empty)
+            return ItemResult.Rejected(p.Id, Validation);
+
+        var applied = await _db.AppliedOps.Where(o => o.OpId == opId).Select(o => new { o.PassId }).SingleOrDefaultAsync(ct);
+        if (applied is not null)
+            return applied.PassId == p.Id ? ItemResult.Duplicate(p.Id) : ItemResult.Rejected(p.Id, Validation);
+
+        var actor = new Actor(Role.Officer, deviceId, await OnDutyOfficerNameAsync(p.OfficerId, ct));
+        var result = p.Op == "update"
+            ? await UpdatePassAsync(p, actor, ct)
+            : await _passes.VoidAsync(p.Id, p.VoidReason ?? string.Empty, actor, ct);
+
+        if (result.Status != WriteStatus.Rejected)
+        {
+            _db.AppliedOps.Add(new AppliedOp { OpId = opId, PassId = p.Id, Kind = p.Op!, At = _clock.UtcNow.ToUniversalTime() });
+            await _db.SaveChangesAsync(ct);
+        }
+        return ToItemResult(p.Id, result);
+    }
+
+    private async Task<WriteResult> UpdatePassAsync(PushPass p, Actor actor, CancellationToken ct)
+    {
+        Guid? vehicleId = null;
+        if (p.VehicleId is { } requestedVehicle)
+        {
+            vehicleId = await _masters.ResolveVehicleIdAsync(requestedVehicle, ct);
+            if (vehicleId is null)
+                return WriteResult.Rejected(Validation);
+        }
+        return await _passes.UpdateAsync(p.Id, new PassChange(vehicleId, p.VehicleTypeId, p.FeePaise), actor, null, ct);
+    }
+
+    private async Task<PassDto?> CurrentPassAsync(Guid passId, CancellationToken ct) =>
+        (await _db.VehiclePasses.AsNoTracking().SingleOrDefaultAsync(x => x.Id == passId, ct))?.ToDto();
 
     /// <summary>
     /// Failures that belong to the item's data and would recur on resend: class 22 (data

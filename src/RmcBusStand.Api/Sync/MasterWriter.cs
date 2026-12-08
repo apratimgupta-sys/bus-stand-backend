@@ -8,10 +8,11 @@ using RmcBusStand.Api.Entries;
 namespace RmcBusStand.Api.Sync;
 
 /// <summary>
-/// Creates device-made buses and officers idempotently. A record whose key (reg_key / name_key)
-/// already exists under another id is not inserted: its id becomes an alias of the existing one,
-/// and an existing record that admin had deactivated is reactivated (the counter is using it
-/// again). Runs inside the caller's transaction and saves, but never commits.
+/// Creates device-made buses, officers and vehicles idempotently. A record whose key (reg_key /
+/// name_key) already exists under another id is not inserted: its id becomes an alias of the
+/// existing one, and an existing record that admin had deactivated is reactivated (the counter is
+/// using it again). A merge never changes the existing record's other fields (a vehicle keeps the
+/// type it reached the server with). Runs inside the caller's transaction and saves, but never commits.
 /// </summary>
 public sealed class MasterWriter
 {
@@ -122,6 +123,61 @@ public sealed class MasterWriter
         return ItemResult.Accepted(id);
     }
 
+    /// <summary>
+    /// A device-made vehicle (v2), matched by registration key like buses. Its type must exist; a
+    /// type deactivated meanwhile is accepted (the counter already charged passes for it).
+    /// </summary>
+    public async Task<ItemResult> CreateVehicleAsync(
+        Guid id, string? regNo, Guid? vehicleTypeId, DateTimeOffset? createdAt, Actor actor, CancellationToken ct)
+    {
+        if (await _db.Vehicles.AnyAsync(v => v.Id == id, ct))
+            return ItemResult.Duplicate(id);
+        if (await VehicleAliasTargetAsync(id, ct) is { } aliasOf)
+            return ItemResult.Duplicate(id, aliasOf);
+
+        var trimmed = regNo?.Trim() ?? string.Empty;
+        var regKey = Keys.RegKey(trimmed);
+        if (id == Guid.Empty || regKey.Length == 0 || trimmed.Length > Limits.RegNo
+            || vehicleTypeId is not { } typeId || !await _db.VehicleTypes.AnyAsync(t => t.Id == typeId, ct))
+            return ItemResult.Rejected(id, Validation);
+
+        var existing = await _db.Vehicles.SingleOrDefaultAsync(v => v.RegKey == regKey, ct);
+        if (existing is not null)
+        {
+            // The vehicle that reached the server first keeps its type.
+            var canonicalId = existing.Id;
+            _db.VehicleAliases.Add(new VehicleAlias { AliasId = id, CanonicalId = canonicalId });
+            _audit.Add("Vehicle", canonicalId, "VehicleMerge", null, new { aliasId = id, regNo = trimmed, vehicleTypeId = typeId }, actor, null);
+            if (!existing.IsActive)
+            {
+                existing.IsActive = true;
+                existing.UpdatedAt = Now;
+                _audit.Add("Vehicle", canonicalId, "MasterUpdate", new { isActive = false }, new { isActive = true }, actor, null);
+            }
+            await _db.SaveChangesAsync(ct);
+            return ItemResult.Merged(id, canonicalId);
+        }
+
+        var now = Now;
+        _db.Vehicles.Add(new Vehicle
+        {
+            Id = id,
+            RegNo = trimmed,
+            RegKey = regKey,
+            VehicleTypeId = typeId,
+            IsActive = true,
+            CreatedAt = createdAt?.ToUniversalTime() ?? now,
+            UpdatedAt = now,
+        });
+        _audit.Add("Vehicle", id, "Create", null, new { regNo = trimmed, regKey, vehicleTypeId = typeId }, actor, null);
+        await _db.SaveChangesAsync(ct);
+        return ItemResult.Accepted(id);
+    }
+
+    /// <summary>The canonical vehicle id for a vehicle id or a merged alias id; null when unknown.</summary>
+    public async Task<Guid?> ResolveVehicleIdAsync(Guid id, CancellationToken ct) =>
+        await _db.Vehicles.AnyAsync(v => v.Id == id, ct) ? id : await VehicleAliasTargetAsync(id, ct);
+
     /// <summary>The canonical bus id for a bus id or a merged alias id; null when unknown.</summary>
     public async Task<Guid?> ResolveBusIdAsync(Guid id, CancellationToken ct) =>
         await _db.Buses.AnyAsync(b => b.Id == id, ct) ? id : await BusAliasTargetAsync(id, ct);
@@ -132,6 +188,9 @@ public sealed class MasterWriter
 
     private Task<Guid?> BusAliasTargetAsync(Guid aliasId, CancellationToken ct) =>
         _db.BusAliases.Where(a => a.AliasId == aliasId).Select(a => (Guid?)a.BusId).SingleOrDefaultAsync(ct);
+
+    private Task<Guid?> VehicleAliasTargetAsync(Guid aliasId, CancellationToken ct) =>
+        _db.VehicleAliases.Where(a => a.AliasId == aliasId).Select(a => (Guid?)a.CanonicalId).SingleOrDefaultAsync(ct);
 
     private Task<Guid?> OfficerAliasTargetAsync(Guid aliasId, CancellationToken ct) =>
         _db.OfficerAliases.Where(a => a.AliasId == aliasId).Select(a => (Guid?)a.OfficerId).SingleOrDefaultAsync(ct);

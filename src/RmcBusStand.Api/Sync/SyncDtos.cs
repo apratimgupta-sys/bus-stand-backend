@@ -1,14 +1,21 @@
 using System.Text.Json.Serialization;
 using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
+using RmcBusStand.Api.Fees;
 
 namespace RmcBusStand.Api.Sync;
 
-/// <summary>Body of <c>POST /api/sync/push</c>. Null lists are treated as empty.</summary>
+/// <summary>
+/// Body of <c>POST /api/sync/push</c>. Null or absent lists are treated as empty. <c>Vehicles</c>
+/// and <c>Passes</c> are the v2 additions; a v1 phone never sends them.
+/// </summary>
 public sealed record PushRequest(
     string? DeviceId,
     List<PushOfficer>? Officers,
     List<PushBus>? Buses,
-    List<PushEntry>? Entries);
+    List<PushEntry>? Entries,
+    List<PushVehicle>? Vehicles = null,
+    List<PushPass>? Passes = null);
 
 public sealed record PushOfficer(Guid Id, string? Name, DateTimeOffset? CreatedAt);
 
@@ -31,16 +38,40 @@ public sealed record PushEntry(
     string? VoidReason,
     Guid? OpId = null);
 
-/// <summary>One result per pushed item, in request order (officers, then buses, then entries).</summary>
+/// <summary>A device-made vehicle (v2). Matched to existing vehicles by registration key, like buses.</summary>
+public sealed record PushVehicle(Guid Id, string? RegNo, Guid? VehicleTypeId, DateTimeOffset? CreatedAt);
+
+/// <summary>
+/// A vehicle pass op (v2): <c>create</c>, <c>update</c> or <c>void</c>, with the same rules as
+/// <see cref="PushEntry"/>. On create, <c>OfficerId</c> is the pass's officer and
+/// <c>VehicleTypeId</c> / <c>FeePaise</c> are the type and fee the device charged. On update and
+/// void, <c>OfficerId</c> is the officer on duty (audit only) and <c>OpId</c> is required.
+/// </summary>
+public sealed record PushPass(
+    string? Op,
+    Guid Id,
+    Guid? VehicleId,
+    Guid? OfficerId,
+    Guid? VehicleTypeId,
+    long? FeePaise,
+    DateTimeOffset? DeviceCreatedAt,
+    string? VoidReason,
+    Guid? OpId = null);
+
+/// <summary>One result per pushed item, in request order (officers, buses, entries, then vehicles, then passes).</summary>
 public sealed record PushResponse(IReadOnlyList<ItemResult> Results);
 
-/// <summary><c>Entry</c> is the current server entry, sent with a rejected update or void when the entry exists.</summary>
+/// <summary>
+/// <c>Entry</c> / <c>Pass</c> is the current server record, sent with a rejected entry or pass
+/// update or void when the record exists. Members that do not apply are left out of the JSON.
+/// </summary>
 public sealed record ItemResult(
     Guid Id,
     string Status,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CanonicalId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Code,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EntryDto? Entry = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EntryDto? Entry = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PassDto? Pass = null)
 {
     public const string AcceptedStatus = "accepted";
     public const string DuplicateStatus = "duplicate";
@@ -56,18 +87,30 @@ public sealed record ItemResult(
     public static ItemResult Rejected(Guid id, string code) => new(id, RejectedStatus, null, code);
 }
 
-/// <summary>Body of <c>GET /api/sync/pull</c>: the counter phone's cache refresh.</summary>
+/// <summary>
+/// Body of <c>GET /api/sync/pull</c>: the counter's cache refresh. The v1 members come first and
+/// are unchanged; <c>VehicleTypes</c>, <c>FeeHistory</c>, <c>Vehicles</c> and <c>Passes</c> are the
+/// v2 additions (a v1 phone ignores them).
+/// </summary>
 public sealed record PullResponse(
     DateTimeOffset ServerTime,
     DateOnly BusinessDate,
     IReadOnlyList<BusDto> Buses,
     IReadOnlyList<OfficerDto> Officers,
-    IReadOnlyList<EntryDto> Entries);
+    IReadOnlyList<EntryDto> Entries,
+    IReadOnlyList<VehicleTypeDto> VehicleTypes,
+    IReadOnlyList<FeeRowDto> FeeHistory,
+    IReadOnlyList<VehicleDto> Vehicles,
+    IReadOnlyList<PassDto> Passes);
 
 public sealed record BusDto(Guid Id, string RegNo, int BusType, bool IsActive);
 
 public sealed record OfficerDto(Guid Id, string Name);
 
+/// <summary>
+/// An entry as the phone stores it. <c>Shift</c> (<c>morning</c>/<c>evening</c>, v2) is set only in
+/// the pull; elsewhere it is null and left out, so the v1 push result <c>entry</c> is unchanged.
+/// </summary>
 public sealed record EntryDto(
     Guid Id,
     Guid BusId,
@@ -83,7 +126,40 @@ public sealed record EntryDto(
     string? VoidReason,
     bool ClockSuspect,
     DateTimeOffset ServerReceivedAt,
+    DateTimeOffset UpdatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Shift = null);
+
+/// <summary>An active vehicle in the pull (v2).</summary>
+public sealed record VehicleDto(Guid Id, string RegNo, Guid VehicleTypeId, bool IsActive);
+
+/// <summary>
+/// A vehicle pass (v2): pull rows and the <c>pass</c> of a rejected pass update or void.
+/// <c>FeePaise</c> is the fee charged; <c>Shift</c> is <c>morning</c> or <c>evening</c>.
+/// </summary>
+public sealed record PassDto(
+    Guid Id,
+    Guid VehicleId,
+    string RegNoSnapshot,
+    Guid VehicleTypeId,
+    string VehicleTypeName,
+    long FeePaise,
+    bool FeeDiffers,
+    Guid OfficerId,
+    string OfficerNameSnapshot,
+    DateOnly BusinessDate,
+    string Shift,
+    DateTimeOffset DeviceCreatedAt,
+    bool IsVoided,
+    string? VoidReason,
     DateTimeOffset UpdatedAt);
+
+public static class PassMapping
+{
+    public static PassDto ToDto(this VehiclePass p) => new(
+        p.Id, p.VehicleId, p.RegNoSnapshot, p.VehicleTypeId, p.VehicleTypeNameSnapshot, FeeService.ToPaise(p.Fee), p.FeeDiffers,
+        p.OfficerId, p.OfficerNameSnapshot, p.BusinessDate, Shifts.Wire(p.Shift), p.DeviceCreatedAt, p.IsVoided, p.VoidReason,
+        p.UpdatedAt);
+}
 
 public static class EntryMapping
 {

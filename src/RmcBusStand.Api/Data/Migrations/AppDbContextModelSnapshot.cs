@@ -32,7 +32,7 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("at");
 
-                    b.Property<Guid>("EntryId")
+                    b.Property<Guid?>("EntryId")
                         .HasColumnType("uuid")
                         .HasColumnName("entry_id");
 
@@ -41,15 +41,24 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("kind");
 
+                    b.Property<Guid?>("PassId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("pass_id");
+
                     b.HasKey("OpId")
                         .HasName("pk_applied_ops");
 
                     b.HasIndex("EntryId")
                         .HasDatabaseName("ix_applied_ops_entry_id");
 
+                    b.HasIndex("PassId")
+                        .HasDatabaseName("ix_applied_ops_pass_id");
+
                     b.ToTable("applied_ops", null, t =>
                         {
                             t.HasCheckConstraint("ck_applied_ops_kind", "kind IN ('update', 'void')");
+
+                            t.HasCheckConstraint("ck_applied_ops_target", "(entry_id IS NULL) <> (pass_id IS NULL)");
                         });
                 });
 
@@ -953,8 +962,13 @@ namespace RmcBusStand.Api.Data.Migrations
                         .WithMany()
                         .HasForeignKey("EntryId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_applied_ops_entries_entry_id");
+
+                    b.HasOne("RmcBusStand.Api.Data.Entities.VehiclePass", null)
+                        .WithMany()
+                        .HasForeignKey("PassId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_applied_ops_vehicle_passes_pass_id");
                 });
 
             modelBuilder.Entity("RmcBusStand.Api.Data.Entities.BusAlias", b =>

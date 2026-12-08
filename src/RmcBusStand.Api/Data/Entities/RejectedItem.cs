@@ -8,10 +8,10 @@ public class RejectedItem
 {
     public long Id { get; set; }
 
-    /// <summary>The id of the rejected bus, officer or entry.</summary>
+    /// <summary>The id of the rejected bus, officer, entry, vehicle or pass.</summary>
     public Guid ItemId { get; set; }
 
-    /// <summary><c>officer</c>, <c>bus</c> or <c>entry</c>.</summary>
+    /// <summary><c>officer</c>, <c>bus</c>, <c>entry</c>, <c>vehicle</c> or <c>pass</c>.</summary>
     public string Kind { get; set; } = string.Empty;
 
     /// <summary><c>create</c>, <c>update</c>, <c>void</c>, or <c>invalid</c> for an unknown op.</summary>

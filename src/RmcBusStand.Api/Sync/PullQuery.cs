@@ -1,19 +1,26 @@
 using Microsoft.EntityFrameworkCore;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Domain;
+using RmcBusStand.Api.Fees;
 
 namespace RmcBusStand.Api.Sync;
 
-/// <summary>Builds the pull snapshot: all buses, active officers, and entries for today and yesterday (IST).</summary>
+/// <summary>
+/// Builds the pull snapshot: all buses, active officers, and entries for today and yesterday (IST)
+/// (v1, unchanged apart from each entry's shift); then (v2) every vehicle type, the whole fee
+/// history, active vehicles and passes for today and yesterday.
+/// </summary>
 public sealed class PullQuery
 {
     private readonly AppDbContext _db;
     private readonly IClock _clock;
+    private readonly FeeService _fees;
 
-    public PullQuery(AppDbContext db, IClock clock)
+    public PullQuery(AppDbContext db, IClock clock, FeeService fees)
     {
         _db = db;
         _clock = clock;
+        _fees = fees;
     }
 
     public async Task<PullResponse> RunAsync(CancellationToken ct)
@@ -41,8 +48,22 @@ public sealed class PullQuery
             {
                 e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, e.BusTypeSnapshot, e.OfficerNameSnapshot,
                 e.Tickets, e.Amount, e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
-                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt,
+                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt, e.Shift,
             })
+            .ToListAsync(ct);
+
+        // v2: the same type and fee-history shapes as GET /api/fees.
+        var fees = await _fees.ListAsync(ct);
+
+        var vehicles = await _db.Vehicles.AsNoTracking()
+            .Where(v => v.IsActive)
+            .OrderBy(v => v.RegNo)
+            .Select(v => new VehicleDto(v.Id, v.RegNo, v.VehicleTypeId, v.IsActive))
+            .ToListAsync(ct);
+
+        var passes = await _db.VehiclePasses.AsNoTracking()
+            .Where(p => p.BusinessDate == today || p.BusinessDate == yesterday)
+            .OrderByDescending(p => p.DeviceCreatedAt).ThenBy(p => p.Id)
             .ToListAsync(ct);
 
         return new PullResponse(
@@ -50,6 +71,8 @@ public sealed class PullQuery
             entries.Select(e => new EntryDto(
                 e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
                 e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
-                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt)).ToList());
+                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt, Shifts.Wire(e.Shift))).ToList(),
+            fees.Types, fees.History, vehicles,
+            passes.Select(p => p.ToDto()).ToList());
     }
 }

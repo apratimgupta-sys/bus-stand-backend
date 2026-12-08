@@ -181,13 +181,20 @@ public class AppDbContext : DbContext
     {
         modelBuilder.Entity<AppliedOp>(b =>
         {
-            b.ToTable("applied_ops", t => t.HasCheckConstraint("ck_applied_ops_kind", "kind IN ('update', 'void')"));
+            b.ToTable("applied_ops", t =>
+            {
+                t.HasCheckConstraint("ck_applied_ops_kind", "kind IN ('update', 'void')");
+                t.HasCheckConstraint("ck_applied_ops_target", "(entry_id IS NULL) <> (pass_id IS NULL)");
+            });
             b.HasKey(x => x.OpId);
             b.Property(x => x.OpId).ValueGeneratedNever();
             b.HasOne<Entry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<VehiclePass>().WithMany().HasForeignKey(x => x.PassId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x => x.EntryId).HasDatabaseName("ix_applied_ops_entry_id");
+            b.HasIndex(x => x.PassId).HasDatabaseName("ix_applied_ops_pass_id");
         });
     }
+
     private static void ConfigureVehiclePass(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<VehicleType>(b =>

@@ -33,9 +33,13 @@ public sealed class SyncController : ControllerBase
         var officers = request.Officers ?? [];
         var buses = request.Buses ?? [];
         var entries = request.Entries ?? [];
-        if (officers.Count + buses.Count + entries.Count > PushProcessor.MaxItems)
+        var vehicles = request.Vehicles ?? [];
+        var passes = request.Passes ?? [];
+        // The cap counts every array together, v2 ones included.
+        if (officers.Count + buses.Count + entries.Count + vehicles.Count + passes.Count > PushProcessor.MaxItems)
             return ApiProblem.Result(400, "VALIDATION", $"A push may carry at most {PushProcessor.MaxItems} items.");
-        if (officers.Contains(null!) || buses.Contains(null!) || entries.Contains(null!))
+        if (officers.Contains(null!) || buses.Contains(null!) || entries.Contains(null!)
+            || vehicles.Contains(null!) || passes.Contains(null!))
             return ApiProblem.Result(400, "VALIDATION", "Items must not be null.");
 
         var response = await _push.ProcessAsync(request, request.DeviceId, ct);
