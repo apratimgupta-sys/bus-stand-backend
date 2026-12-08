@@ -20,6 +20,7 @@ public sealed class AdminController : ControllerBase
 {
     public const int MaxAuditRows = 500;
     public const int MaxRejectedRows = 500;
+    public const int MaxVehicleRows = 200;
 
     private static readonly Actor AdminActor = new(Role.Admin, null, null);
 
@@ -130,6 +131,18 @@ public sealed class AdminController : ControllerBase
         return Ok(rows.Select(a => new AuditRow(
             a.Id, a.Entity, a.EntityId, a.Action, ParseJson(a.OldValues), ParseJson(a.NewValues), a.Reason,
             a.ActorRole, a.OfficerName, a.DeviceId, a.At)));
+    }
+
+    /// <summary>Every vehicle, active or not, by registration; <c>q</c> matches inside the registration key (spaces, case, punctuation ignored).</summary>
+    [HttpGet("vehicles")]
+    public async Task<IActionResult> Vehicles([FromQuery] string? q, CancellationToken ct)
+    {
+        var query = _db.Vehicles.AsNoTracking();
+        var key = string.IsNullOrWhiteSpace(q) ? "" : Keys.RegKey(q.Trim());
+        if (key.Length > 0)
+            query = query.Where(v => v.RegKey.Contains(key));
+        return Ok(await query.OrderBy(v => v.RegNo).ThenBy(v => v.Id).Take(MaxVehicleRows)
+            .Select(v => new VehicleDto(v.Id, v.RegNo, v.VehicleTypeId, v.IsActive)).ToListAsync(ct));
     }
 
     [HttpPut("vehicles/{id:guid}")]

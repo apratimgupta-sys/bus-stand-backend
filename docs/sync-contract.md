@@ -416,6 +416,10 @@ changes nothing returns 200 with no audit row. Audit action `AdminUpdate` (old/n
 (`id, entity, entityId, action, oldValues, newValues, reason, actorRole, officerName, deviceId, at`); 404 for an
 unknown pass.
 
+**`GET /api/admin/vehicles[?q=text]`** — every vehicle, active and inactive, by registration (at most 200 rows):
+`[ { "id", "regNo", "vehicleTypeId", "isActive" } ]`. `q` is normalised like a registration key (spaces, case and
+punctuation ignored) and matched anywhere inside the vehicle's key; blank or punctuation-only `q` lists all.
+
 **`PUT /api/admin/vehicles/{id}`** — `{ "vehicleTypeId"?, "regNo"? }` → `{ "id", "regNo", "vehicleTypeId", "isActive" }`.
 Same rules as bus edits: a registration change re-keys the vehicle and must stay unique (`409 CONFLICT`),
 over-long or blank → `VALIDATION`; an unknown `vehicleTypeId` → `VALIDATION`. Existing passes keep their

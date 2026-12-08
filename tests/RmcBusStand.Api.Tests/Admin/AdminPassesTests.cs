@@ -441,6 +441,60 @@ public class AdminPassesTests : AdminApiTestBase
         Assert.Equal((HttpStatusCode.NotFound, "NOT_FOUND"), (unknown.StatusCode, await CodeAsync(unknown)));
     }
 
+    // ---- GET /api/admin/vehicles ----
+
+    [Fact]
+    public async Task Vehicle_list_returns_active_and_inactive_vehicles_in_the_edit_shape_ordered_by_registration()
+    {
+        var tag = Suffix();
+        var b = await SeedVehicleAsync(VehicleSeed.Tempo, $"JH09 B {tag}", active: false);
+        var a = await SeedVehicleAsync(VehicleSeed.Car, $"JH09 A {tag}");
+
+        var response = await AdminGetAsync($"/api/admin/vehicles?q={tag}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var rows = (await BodyAsync(response)).EnumerateArray().ToList();
+        Assert.Equal(new[] { a.Id, b.Id }, rows.Select(r => r.GetProperty("id").GetGuid()).ToArray());
+        Assert.Equal((a.RegNo, VehicleSeed.Car, true), (rows[0].GetProperty("regNo").GetString(), rows[0].GetProperty("vehicleTypeId").GetGuid(), rows[0].GetProperty("isActive").GetBoolean()));
+        Assert.False(rows[1].GetProperty("isActive").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Vehicle_list_q_ignores_case_spaces_and_punctuation_and_matches_inside()
+    {
+        var tag = Suffix();
+        var v = await SeedVehicleAsync(VehicleSeed.Car, $"JH 05-C {tag}");
+        await SeedVehicleAsync(VehicleSeed.Car, $"JH 06-D {tag}");
+
+        var hit = await BodyAsync(await AdminGetAsync($"/api/admin/vehicles?q={Uri.EscapeDataString($"jh05 c {tag.ToLowerInvariant()}")}"));
+        var inner = await BodyAsync(await AdminGetAsync($"/api/admin/vehicles?q={Uri.EscapeDataString("05c" + tag[..3].ToLowerInvariant())}"));
+        var none = await BodyAsync(await AdminGetAsync($"/api/admin/vehicles?q=NOSUCH{tag}"));
+
+        Assert.Equal(new[] { v.Id }, hit.EnumerateArray().Select(r => r.GetProperty("id").GetGuid()).ToArray());
+        Assert.Contains(v.Id, inner.EnumerateArray().Select(r => r.GetProperty("id").GetGuid()));
+        Assert.Empty(none.EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Vehicle_list_is_capped_at_200_rows()
+    {
+        var tag = Suffix();
+        await using (var db = Postgres.CreateDbContext())
+        {
+            var now = Factory.Clock.UtcNow;
+            db.Vehicles.AddRange(Enumerable.Range(0, 205).Select(i => new Vehicle
+            {
+                Id = Guid.CreateVersion7(), RegNo = $"CAP{tag}{i:000}", RegKey = Keys.RegKey($"CAP{tag}{i:000}"),
+                VehicleTypeId = VehicleSeed.Car, IsActive = true, CreatedAt = now, UpdatedAt = now,
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var rows = (await BodyAsync(await AdminGetAsync($"/api/admin/vehicles?q=CAP{tag}"))).GetArrayLength();
+
+        Assert.Equal(200, rows);
+    }
+
     // ---- roles ----
 
     [Fact]
@@ -453,6 +507,7 @@ public class AdminPassesTests : AdminApiTestBase
             (HttpMethod.Put, $"/api/admin/passes/{id}", new { feePaise = 100, reason = "x" }),
             (HttpMethod.Post, $"/api/admin/passes/{id}/void", new { reason = "x" }),
             (HttpMethod.Get, $"/api/admin/passes/{id}/audit", null),
+            (HttpMethod.Get, "/api/admin/vehicles", null),
             (HttpMethod.Put, $"/api/admin/vehicles/{id}", new { regNo = "X1" }),
             (HttpMethod.Get, "/api/admin/shifts?date=2026-12-03", null),
             (HttpMethod.Post, "/api/admin/deposits", new { date = "2026-12-03", shift = "morning", amountPaise = 100 }),
