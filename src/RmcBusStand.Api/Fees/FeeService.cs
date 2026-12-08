@@ -74,7 +74,7 @@ public sealed class FeeService
         var row = NewRow(typeId, request.FeePaise!.Value, from, request.Reason, caller, officerId, officerName);
         _db.VehicleFees.Add(row);
         _audit.Add("VehicleFee", row.Id, "FeeChange", null,
-            new { vehicleTypeId = typeId, feePaise = request.FeePaise, effectiveFrom = from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+            new { vehicleTypeId = typeId, feePaise = request.FeePaise, effectiveFrom = from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), officerId, changedByUserId = caller.UserId },
             new Actor(caller.Role, null, officerName), row.Reason);
         await _db.SaveChangesAsync(ct);
         return Outcome<FeeRowDto>.Ok(row.ToDto());
@@ -101,25 +101,29 @@ public sealed class FeeService
         _db.VehicleTypes.Add(type);
         _db.VehicleFees.Add(fee);
         var actor = new Actor(caller.Role, null, officerName);
-        _audit.Add("VehicleType", type.Id, "Create", null, new { name, sortOrder = type.SortOrder, feePaise = request.FeePaise }, actor, null);
+        _audit.Add("VehicleType", type.Id, "Create", null, new { name, sortOrder = type.SortOrder, feePaise = request.FeePaise, officerId, changedByUserId = caller.UserId }, actor, null);
         _audit.Add("VehicleFee", fee.Id, "FeeChange", null,
-            new { vehicleTypeId = type.Id, feePaise = request.FeePaise, effectiveFrom = fee.EffectiveFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+            new { vehicleTypeId = type.Id, feePaise = request.FeePaise, effectiveFrom = fee.EffectiveFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), officerId, changedByUserId = caller.UserId },
             actor, fee.Reason);
         await _db.SaveChangesAsync(ct);
         return Outcome<CreatedVehicleTypeDto>.Ok(new CreatedVehicleTypeDto(type.Id, type.Name, type.SortOrder, type.IsActive, fee.ToDto()));
     }
 
-    public async Task<Outcome<VehicleTypeDto>> SetActiveAsync(Guid id, bool? isActive, FeeCaller caller, CancellationToken ct)
+    public async Task<Outcome<VehicleTypeDto>> SetActiveAsync(Guid id, bool? isActive, Guid? officerId, FeeCaller caller, CancellationToken ct)
     {
         if (isActive is not { } active)
             return Outcome<VehicleTypeDto>.Fail("VALIDATION");
         var type = await _db.VehicleTypes.SingleOrDefaultAsync(t => t.Id == id, ct);
         if (type is null)
             return Outcome<VehicleTypeDto>.Fail("NOT_FOUND");
+        var (officerOk, resolvedId, officerName) = await ResolveOfficerAsync(officerId, caller, ct);
+        if (!officerOk)
+            return Outcome<VehicleTypeDto>.Fail("VALIDATION");
         if (type.IsActive != active)
         {
-            _audit.Add("VehicleType", id, "SetActive", new { isActive = type.IsActive }, new { isActive = active },
-                new Actor(caller.Role, null, null), null);
+            _audit.Add("VehicleType", id, "SetActive", new { isActive = type.IsActive },
+                new { isActive = active, officerId = resolvedId, changedByUserId = caller.UserId },
+                new Actor(caller.Role, null, officerName), null);
             type.IsActive = active;
             await _db.SaveChangesAsync(ct);
         }

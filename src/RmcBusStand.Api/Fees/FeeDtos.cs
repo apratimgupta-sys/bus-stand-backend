@@ -20,7 +20,7 @@ public sealed record ChangeFeeRequest(Guid? VehicleTypeId, long? FeePaise, strin
 
 public sealed record CreateVehicleTypeRequest(string? Name, long? FeePaise, Guid? OfficerId);
 
-public sealed record SetActiveRequest(bool? IsActive);
+public sealed record SetActiveRequest(bool? IsActive, Guid? OfficerId);
 
 /// <summary>The new type with its first fee row.</summary>
 public sealed record CreatedVehicleTypeDto(Guid Id, string Name, int SortOrder, bool IsActive, FeeRowDto Fee);

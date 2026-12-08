@@ -38,7 +38,7 @@ public sealed class FeesController : ControllerBase
     [HttpPut("api/vehicle-types/{id:guid}/active")]
     public async Task<IActionResult> SetActive(Guid id, [FromBody] SetActiveRequest request, CancellationToken ct)
     {
-        var result = await _fees.SetActiveAsync(id, request.IsActive, Caller(), ct);
+        var result = await _fees.SetActiveAsync(id, request.IsActive, request.OfficerId, Caller(), ct);
         return result.Code is null ? Ok(result.Value) : Problem(result.Code);
     }
 

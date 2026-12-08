@@ -356,7 +356,8 @@ public class FeesTests : IDisposable
     public async Task Set_active_toggles_and_audits_for_both_roles_and_keeps_history()
     {
         var type = await CreateTypeAsync();
-        var off = await SendAsync("officer", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false });
+        var (officerId, _) = await SeedOfficerAsync();
+        var off = await SendAsync("officer", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false, officerId });
         Assert.Equal(HttpStatusCode.OK, off.StatusCode);
         using (var doc = JsonDocument.Parse(await off.Content.ReadAsStringAsync()))
             Assert.False(doc.RootElement.GetProperty("isActive").GetBoolean());
@@ -368,6 +369,51 @@ public class FeesTests : IDisposable
         Assert.True(db.VehicleTypes.Single(t => t.Id == type).IsActive);
         Assert.Equal(3, db.AuditLogs.Count(a => a.Entity == "VehicleType" && a.EntityId == type)); // create + 2 toggles
         Assert.Single(db.VehicleFees.Where(f => f.VehicleTypeId == type));
+    }
+
+    [Fact]
+    public async Task Officer_set_active_requires_an_active_officer_and_audits_name_and_user()
+    {
+        var type = await CreateTypeAsync();
+        var (officerId, name) = await SeedOfficerAsync();
+        var (inactiveId, _) = await SeedOfficerAsync(active: false);
+        foreach (var officer in new object?[] { null, Guid.NewGuid(), inactiveId })
+        {
+            var bad = await SendAsync("officer", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false, officerId = officer });
+            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+            Assert.Equal("VALIDATION", await CodeAsync(bad));
+        }
+        Assert.Equal(HttpStatusCode.OK,
+            (await SendAsync("officer", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false, officerId })).StatusCode);
+
+        await using var db = _postgres.CreateDbContext();
+        Assert.True(!db.VehicleTypes.Single(t => t.Id == type).IsActive);
+        var audit = db.AuditLogs.Single(a => a.Entity == "VehicleType" && a.EntityId == type && a.Action == "SetActive");
+        Assert.Equal(("Officer", name), (audit.ActorRole, audit.OfficerName));
+        using var values = JsonDocument.Parse(audit.NewValues);
+        Assert.Equal(officerId, values.RootElement.GetProperty("officerId").GetGuid());
+        Assert.NotEqual(Guid.Empty, values.RootElement.GetProperty("changedByUserId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Admin_set_active_may_omit_officer_but_a_given_one_is_checked()
+    {
+        var type = await CreateTypeAsync();
+        var bad = await SendAsync("admin", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false, officerId = Guid.NewGuid() });
+        Assert.Equal("VALIDATION", await CodeAsync(bad));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync("admin", HttpMethod.Put, $"/api/vehicle-types/{type}/active", new { isActive = false })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Audit_rows_for_fee_changes_keep_the_callers_user_id()
+    {
+        var type = await CreateTypeAsync();
+        var id = await ChangeAsync("admin", new { vehicleTypeId = type, feePaise = 100, effectiveFrom = "2026-12-04" });
+        await using var db = _postgres.CreateDbContext();
+        var stored = db.VehicleFees.Single(f => f.Id == id);
+        var audit = db.AuditLogs.Single(a => a.Entity == "VehicleFee" && a.EntityId == id);
+        using var values = JsonDocument.Parse(audit.NewValues);
+        Assert.Equal(stored.ChangedByUserId, values.RootElement.GetProperty("changedByUserId").GetGuid());
     }
 
     [Fact]
