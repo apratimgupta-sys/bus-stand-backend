@@ -226,3 +226,153 @@ run the same vectors.
 - `clock_suspect` is visible to admin; it does not change how the phone treats the entry.
 - Send `deviceCreatedAt` from the phone's clock at the moment the entry is saved, and never
   change it on resend.
+
+## 7. v2 additions (vehicles, vehicle passes, fees, shifts)
+
+Everything in sections 1–6 still holds, byte for byte: a push that carries only `officers`,
+`buses` and `entries` gets exactly the v1 results (same order, statuses, codes and JSON), and every
+v1 pull field is unchanged. The additions below are optional members; a v1 phone neither sends
+nor reads them. The only new member inside a v1 object is `shift` on the pull's `entries` (not on
+the `entry` of a push result).
+
+### 7.1 Push: `vehicles` and `passes`
+
+`POST /api/sync/push` accepts two more optional arrays. Absent or `null` means empty.
+
+```json
+{
+  "deviceId": "0193a1c2-...",
+  "officers": [], "buses": [], "entries": [],
+  "vehicles": [
+    { "id": "uuid", "regNo": "JH01CD5678", "vehicleTypeId": "uuid", "createdAt": "2026-12-03T09:12:05Z" }
+  ],
+  "passes": [
+    { "op": "create", "id": "uuid", "vehicleId": "uuid", "officerId": "uuid",
+      "vehicleTypeId": "uuid", "feePaise": 5000, "deviceCreatedAt": "2026-12-03T09:13:00Z" },
+    { "op": "update", "id": "uuid", "opId": "uuid", "officerId": "uuid",
+      "vehicleId": "uuid", "vehicleTypeId": "uuid", "feePaise": 4500 },
+    { "op": "void", "id": "uuid", "opId": "uuid", "officerId": "uuid", "voidReason": "Wrong vehicle" }
+  ]
+}
+```
+
+**Order and cap.** The server applies, and answers, officers, buses, entries, **then vehicles,
+then passes**, each in request order and each on its own (one savepoint per item, as in v1). The
+order of the members in the JSON body does not matter. Because vehicles come before passes, a pass
+whose `vehicleId` is a vehicle merged earlier in the same push is stored on the canonical vehicle.
+The 500-item cap counts all five arrays together; more than 500, or a `null` item in any array, is
+400 `VALIDATION` and nothing is stored. The whole push is still one transaction: on 503 `RETRY`
+nothing from any array is stored.
+
+**Vehicle create:** `id` (required), `regNo` (required; at most 20 characters after trimming; at
+least one letter or digit), `vehicleTypeId` (required; must be a known vehicle type, active or
+deactivated), `createdAt`. Vehicles match by registration key exactly like buses (`regKey` in
+`shared/test-vectors.json`); the vehicle list is separate from the bus list.
+
+| Result | When |
+| --- | --- |
+| `accepted` | New vehicle stored. |
+| `duplicate` | The id is already stored; or the id was already merged (then with `canonicalId`). |
+| `merged` + `canonicalId` | Another vehicle already has this registration key. The phone's id becomes an alias of it. The existing vehicle **keeps its own type** (the first to reach the server wins); if it had been deactivated it is active again. |
+| `rejected` `VALIDATION` | Blank, over-long or symbol-only `regNo`; missing or unknown `vehicleTypeId`; empty `id`; data the database cannot store. |
+
+**Pass create:** `id`, `vehicleId`, `officerId`, `vehicleTypeId`, `feePaise`, `deviceCreatedAt`,
+all required. `vehicleId` and `officerId` may be merged ids; they resolve to the canonical record.
+`vehicleTypeId` and `feePaise` are the type and fee the device charged: the server stores them as
+they are (a type deactivated meanwhile is still accepted: the money was collected), with snapshots
+of the canonical vehicle's registration and of the type's name. After a merge the pass therefore
+keeps its own type and fee, even when the canonical vehicle has another type. Later fee changes or
+type renames never change a stored pass.
+
+- `feePaise`: integer, 1 to 10,000,000,000 inclusive.
+- Business date, `clock_suspect` and **shift** follow section 6, from the same instant: the device
+  time, or the server receive time when the device clock is before the floor or more than 5
+  minutes ahead. (A device time more than 72 hours behind keeps its own date and shift, flagged
+  `clock_suspect`.)
+- **Shift:** `morning` when that instant's IST time of day is before 13:00, else `evening`
+  (12:59:59 IST is morning, 13:00:00 is evening).
+- **Fee differs:** the server sets `feeDiffers` when `feePaise` is not the fee list's fee for the
+  pass's type on its business date (the latest fee row whose effective-from is on or before that
+  date; ties go to the latest change), or when the type has no fee then. It is a flag for the
+  admin; the pass is still accepted.
+
+**Pass update:** `id`, `opId` (required), optional `officerId` (on duty, audit only), and any of
+`vehicleId`, `vehicleTypeId`, `feePaise`; absent or `null` fields are not changed. A new
+`vehicleId` (aliases resolved) updates the registration snapshot; without `vehicleTypeId` the pass
+then takes that vehicle's type. `feeDiffers` is recomputed for the new type and fee. Business date,
+shift and officer never change.
+
+**Pass void:** `id`, `opId` (required), optional `officerId`, `voidReason` (required, not blank,
+at most 500 characters).
+
+Pass ops follow the entry rules of section 2 exactly:
+
+- `opId` idempotency: an applied `opId` is recorded; a resend is `duplicate` and never applied
+  twice. Op ids share one space with entry ops: an `opId` already used by an entry or by another
+  pass is `rejected` `VALIDATION`.
+- A resend of a create (same `id`), of an applied void, or of an update whose values are already
+  current is `duplicate`, whatever the day.
+- The counter may update or void only passes whose business date is today in IST by the server's
+  clock; older ones are `rejected` `DAY_LOCKED`.
+- `NOT_FOUND`: update or void of a pass id the server does not have.
+- `VALIDATION`: a rule above broken; unknown vehicle, officer or type; missing `opId`; a change to
+  a voided pass; an unknown `op`; data the database cannot store.
+- Every rejected vehicle or pass is stored in the server's rejected items (kind `vehicle` or
+  `pass`, with the item as sent), as in v1.
+
+**Rejected pass update or void.** Like `entry` for entries, the result carries the server's current
+pass as `pass` when that pass exists (it is absent for `NOT_FOUND`). Replace the local copy with it
+and mark it `needsAdmin`:
+
+```json
+{ "id": "uuid", "status": "rejected", "code": "DAY_LOCKED",
+  "pass": { "id": "uuid", "vehicleId": "uuid", "regNoSnapshot": "JH01CD5678",
+            "vehicleTypeId": "uuid", "vehicleTypeName": "Car", "feePaise": 5000, "feeDiffers": false,
+            "officerId": "uuid", "officerNameSnapshot": "Rakesh Kumar", "businessDate": "2026-12-02",
+            "shift": "evening", "deviceCreatedAt": "2026-12-02T09:13:00+00:00", "isVoided": false,
+            "voidReason": null, "updatedAt": "2026-12-02T09:13:05+00:00" } }
+```
+
+Statuses, phone actions and HTTP outcomes are otherwise those of section 2 (`merged` and
+`canonicalId` apply to vehicles as they do to buses: rewrite the local vehicle id everywhere,
+including pending passes in the outbox).
+
+### 7.2 Pull: new members
+
+`GET /api/sync/pull` returns the v1 members first, unchanged, then four more:
+
+```json
+{
+  "serverTime": "...", "businessDate": "2026-12-03", "buses": [], "officers": [],
+  "entries": [ { "...v1 fields...": "", "shift": "evening" } ],
+  "vehicleTypes": [ { "id": "uuid", "name": "Car", "sortOrder": 3, "isActive": true } ],
+  "feeHistory": [ { "id": "uuid", "vehicleTypeId": "uuid", "feePaise": 5000, "effectiveFrom": "2000-01-01",
+                    "changedByRole": "System", "officerName": null, "reason": "Initial fee",
+                    "createdAt": "2026-12-08T00:00:00+00:00" } ],
+  "vehicles": [ { "id": "uuid", "regNo": "JH01CD5678", "vehicleTypeId": "uuid", "isActive": true } ],
+  "passes": [ { "id": "uuid", "vehicleId": "uuid", "regNoSnapshot": "JH01CD5678", "vehicleTypeId": "uuid",
+                "vehicleTypeName": "Car", "feePaise": 5000, "feeDiffers": false, "officerId": "uuid",
+                "officerNameSnapshot": "Rakesh Kumar", "businessDate": "2026-12-03", "shift": "evening",
+                "deviceCreatedAt": "2026-12-03T09:13:00+00:00", "isVoided": false, "voidReason": null,
+                "updatedAt": "2026-12-03T09:13:05+00:00" } ]
+}
+```
+
+- `entries[].shift`: `morning` / `evening`, appended after the v1 fields.
+- `vehicleTypes`: every type, deactivated included, by display order (`sortOrder`, then name);
+  the same shape as `GET /api/fees` `types`.
+- `feeHistory`: every fee row of every type, future ones included, newest change first; the same
+  shape as `GET /api/fees` `history`. The fee on a date is the latest row whose `effectiveFrom` is
+  on or before it (ties: latest `createdAt`).
+- `vehicles`: active vehicles only.
+- `passes`: every pass, voided included, whose business date is today or yesterday (IST), newest
+  device time first. Replace the cached server copy for those two dates; keep local passes that are
+  still in the outbox on top.
+
+Money is integer paise everywhere (`feePaise`); shift values are `morning` / `evening`.
+
+### 7.3 Codes
+
+No new codes. `VALIDATION`, `NOT_FOUND` and `DAY_LOCKED` apply to passes as to entries;
+`VALIDATION` to vehicles as to buses. Rejected items now have kinds `vehicle` and `pass` besides
+`officer`, `bus` and `entry`.
