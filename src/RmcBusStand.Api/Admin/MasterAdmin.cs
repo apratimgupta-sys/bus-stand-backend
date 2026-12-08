@@ -85,6 +85,45 @@ public sealed class MasterAdmin
         return await SaveAsync(bus, "Bus", id, oldValues, newValues, b => b.UpdatedAt = _clock.UtcNow.ToUniversalTime(), b => b.ToDto(), ct);
     }
 
+    /// <summary>Same rules as <see cref="UpdateBusAsync"/>: a registration change re-keys and must stay unique (CONFLICT); a type change must name an existing type.</summary>
+    public async Task<Outcome<VehicleDto>> UpdateVehicleAsync(Guid id, UpdateVehicleRequest request, CancellationToken ct)
+    {
+        var vehicle = await _db.Vehicles.SingleOrDefaultAsync(v => v.Id == id, ct);
+        if (vehicle is null)
+            return Outcome<VehicleDto>.Fail("NOT_FOUND");
+        if (request.VehicleTypeId is { } typeId && !await _db.VehicleTypes.AnyAsync(t => t.Id == typeId, ct))
+            return Outcome<VehicleDto>.Fail("VALIDATION");
+
+        var oldValues = new Dictionary<string, object?>();
+        var newValues = new Dictionary<string, object?>();
+
+        if (request.RegNo is not null)
+        {
+            var regNo = request.RegNo.Trim();
+            var regKey = Keys.RegKey(regNo);
+            if (regKey.Length == 0 || regNo.Length > Limits.RegNo)
+                return Outcome<VehicleDto>.Fail("VALIDATION");
+            if (await _db.Vehicles.AnyAsync(v => v.RegKey == regKey && v.Id != id, ct))
+                return Outcome<VehicleDto>.Fail("CONFLICT");
+            if (regNo != vehicle.RegNo)
+            {
+                oldValues["regNo"] = vehicle.RegNo;
+                newValues["regNo"] = regNo;
+                vehicle.RegNo = regNo;
+            }
+            vehicle.RegKey = regKey;
+        }
+        if (request.VehicleTypeId is { } newType && newType != vehicle.VehicleTypeId)
+        {
+            oldValues["vehicleTypeId"] = vehicle.VehicleTypeId;
+            newValues["vehicleTypeId"] = newType;
+            vehicle.VehicleTypeId = newType;
+        }
+
+        return await SaveAsync(vehicle, "Vehicle", id, oldValues, newValues, v => v.UpdatedAt = _clock.UtcNow.ToUniversalTime(),
+            v => new VehicleDto(v.Id, v.RegNo, v.VehicleTypeId, v.IsActive), ct);
+    }
+
     public async Task<Outcome<AdminOfficerDto>> UpdateOfficerAsync(Guid id, UpdateOfficerRequest request, CancellationToken ct)
     {
         var officer = await _db.Officers.SingleOrDefaultAsync(o => o.Id == id, ct);

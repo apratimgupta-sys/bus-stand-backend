@@ -6,7 +6,9 @@ using Microsoft.EntityFrameworkCore;
 using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Data.Entities;
 using RmcBusStand.Api.Entries;
+using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Infrastructure;
+using RmcBusStand.Api.Fees;
 using RmcBusStand.Api.Sync;
 
 namespace RmcBusStand.Api.Admin;
@@ -25,13 +27,21 @@ public sealed class AdminController : ControllerBase
     private readonly EntryWriter _entries;
     private readonly MasterWriter _masters;
     private readonly MasterAdmin _admin;
+    private readonly PassAdmin _passAdmin;
+    private readonly ShiftSummaryQuery _shifts;
+    private readonly DepositService _deposits;
 
-    public AdminController(AppDbContext db, EntryWriter entries, MasterWriter masters, MasterAdmin admin)
+    public AdminController(
+        AppDbContext db, EntryWriter entries, MasterWriter masters, MasterAdmin admin,
+        PassAdmin passAdmin, ShiftSummaryQuery shifts, DepositService deposits)
     {
         _db = db;
         _entries = entries;
         _masters = masters;
         _admin = admin;
+        _passAdmin = passAdmin;
+        _shifts = shifts;
+        _deposits = deposits;
     }
 
     [HttpGet("entries")]
@@ -65,6 +75,88 @@ public sealed class AdminController : ControllerBase
         var result = await _entries.VoidAsync(id, request.Reason ?? string.Empty, AdminActor, ct);
         return await EntryResultAsync(id, result, ct);
     }
+
+    // ---- vehicle passes ----
+
+    /// <summary>
+    /// Every pass of a business date (voided included), newest first. <c>feeDiffers=true|false</c> filters the
+    /// list only; the totals always cover the whole day's non-voided passes.
+    /// </summary>
+    [HttpGet("passes")]
+    public async Task<IActionResult> DayPasses([FromQuery] string? date, [FromQuery] string? feeDiffers, CancellationToken ct)
+    {
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            return ApiProblem.Result(400, "VALIDATION", "date must be YYYY-MM-DD.");
+        bool? filter = null;
+        if (!string.IsNullOrEmpty(feeDiffers))
+        {
+            if (!bool.TryParse(feeDiffers, out var parsed))
+                return ApiProblem.Result(400, "VALIDATION", "feeDiffers must be true or false.");
+            filter = parsed;
+        }
+
+        var passes = await _db.VehiclePasses.AsNoTracking()
+            .Where(p => p.BusinessDate == day)
+            .OrderByDescending(p => p.DeviceCreatedAt).ThenByDescending(p => p.Id)
+            .ToListAsync(ct);
+        var live = passes.Where(p => !p.IsVoided).ToList();
+        var byType = live.GroupBy(p => p.VehicleTypeId)
+            .Select(g => new PassTypeTotal(g.Key, g.First().VehicleTypeNameSnapshot, g.Count(), g.Sum(p => FeeService.ToPaise(p.Fee))))
+            .OrderBy(t => t.VehicleTypeName).ToList();
+        var byShift = ShiftSummaryQuery.AllShifts
+            .Select(s => new PassShiftTotal(Shifts.Wire(s), live.Count(p => p.Shift == s), live.Where(p => p.Shift == s).Sum(p => FeeService.ToPaise(p.Fee))))
+            .ToList();
+        var totals = new PassTotals(live.Count, live.Sum(p => FeeService.ToPaise(p.Fee)), byType, byShift);
+        var listed = passes.Where(p => filter is not { } f || p.FeeDiffers == f).Select(p => p.ToDto()).ToList();
+        return Ok(new DayPassesResponse(day, listed, totals));
+    }
+
+    [HttpPut("passes/{id:guid}")]
+    public async Task<IActionResult> EditPass(Guid id, [FromBody] EditPassRequest request, CancellationToken ct) =>
+        Respond(await _passAdmin.EditAsync(id, request, ct));
+
+    [HttpPost("passes/{id:guid}/void")]
+    public async Task<IActionResult> VoidPass(Guid id, [FromBody] VoidPassRequest request, CancellationToken ct) =>
+        Respond(await _passAdmin.VoidAsync(id, request, ct));
+
+    [HttpGet("passes/{id:guid}/audit")]
+    public async Task<IActionResult> PassAudit(Guid id, CancellationToken ct)
+    {
+        if (!await _db.VehiclePasses.AnyAsync(p => p.Id == id, ct))
+            return ApiProblem.Result(404, "NOT_FOUND");
+        var rows = await _db.AuditLogs.AsNoTracking()
+            .Where(a => a.Entity == "VehiclePass" && a.EntityId == id)
+            .OrderByDescending(a => a.At).ThenByDescending(a => a.Id).Take(MaxAuditRows).ToListAsync(ct);
+        return Ok(rows.Select(a => new AuditRow(
+            a.Id, a.Entity, a.EntityId, a.Action, ParseJson(a.OldValues), ParseJson(a.NewValues), a.Reason,
+            a.ActorRole, a.OfficerName, a.DeviceId, a.At)));
+    }
+
+    [HttpPut("vehicles/{id:guid}")]
+    public async Task<IActionResult> UpdateVehicle(Guid id, [FromBody] UpdateVehicleRequest request, CancellationToken ct) =>
+        Respond(await _admin.UpdateVehicleAsync(id, request, ct));
+
+    // ---- shifts and deposits ----
+
+    [HttpGet("shifts")]
+    public async Task<IActionResult> ShiftSummary([FromQuery] string? date, CancellationToken ct)
+    {
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            return ApiProblem.Result(400, "VALIDATION", "date must be YYYY-MM-DD.");
+        return Ok(await _shifts.GetAsync(day, ct));
+    }
+
+    [HttpPost("deposits")]
+    public async Task<IActionResult> RecordDeposit([FromBody] RecordDepositRequest request, CancellationToken ct)
+    {
+        var userId = Guid.TryParse(User.FindFirst("sub")?.Value, out var id) ? id : (Guid?)null;
+        var outcome = await _deposits.RecordAsync(request, userId, ct);
+        return outcome.Code is null ? Created($"/api/admin/deposits/{outcome.Value!.Id}", outcome.Value) : Problem(outcome.Code);
+    }
+
+    [HttpPut("deposits/{id:guid}")]
+    public async Task<IActionResult> CorrectDeposit(Guid id, [FromBody] CorrectDepositRequest request, CancellationToken ct) =>
+        Respond(await _deposits.CorrectAsync(id, request, ct));
 
     /// <summary>
     /// <c>from</c> and <c>to</c> are ISO-8601 timestamps (UTC unless an offset is given), both

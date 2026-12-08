@@ -376,3 +376,72 @@ Money is integer paise everywhere (`feePaise`); shift values are `morning` / `ev
 No new codes. `VALIDATION`, `NOT_FOUND` and `DAY_LOCKED` apply to passes as to entries;
 `VALIDATION` to vehicles as to buses. Rejected items now have kinds `vehicle` and `pass` besides
 `officer`, `bus` and `entry`.
+
+### 7.4 Admin additions (passes, vehicles, shifts, deposits)
+
+All routes are Admin-only and online-only (Officer: 403, no token: 401). Money is integer paise; shifts are
+`morning` / `evening`; a pass is the `PassDto` of §7.2. Errors are problem responses with `code`:
+`VALIDATION` 400, `NOT_FOUND` 404, `CONFLICT` 409.
+
+**`GET /api/admin/passes?date=YYYY-MM-DD[&feeDiffers=true|false]`** — every pass of the business date
+(voided included, newest first). `feeDiffers` filters the list only; `totals` always cover the whole day's
+non-voided passes.
+
+```json
+{ "date": "2026-12-03",
+  "passes": [ { "id": "…", "vehicleId": "…", "regNoSnapshot": "JH01AB1234", "vehicleTypeId": "…",
+                "vehicleTypeNameSnapshot": "Car", "feePaise": 5000, "feeDiffers": false, "officerId": "…",
+                "officerNameSnapshot": "…", "businessDate": "2026-12-03", "shift": "morning",
+                "deviceCreatedAt": "…", "isVoided": false, "voidReason": null, "updatedAt": "…" } ],
+  "totals": { "count": 3, "feePaise": 12000,
+              "byType":  [ { "vehicleTypeId": "…", "vehicleTypeName": "Car", "count": 2, "feePaise": 10000 } ],
+              "byShift": [ { "shift": "morning", "count": 1, "feePaise": 5000 },
+                           { "shift": "evening", "count": 2, "feePaise": 7000 } ] } }
+```
+
+**`PUT /api/admin/passes/{id}`** — `{ "vehicleTypeId"?, "regNo"?, "feePaise"?, "reason", "updatedAt"? }` → the
+updated `PassDto`. Works on any day. `reason` is required (≤ 500). Unset fields do not change. `updatedAt`, when
+sent, must equal the pass's current `updatedAt` (microsecond precision) or the call is `409 CONFLICT` and nothing
+changes; use the `updatedAt` of the last response for the next edit. `regNo` is looked up by registration key
+(spaces/case/punctuation ignored, ≤ 20 chars): an existing vehicle is used, an unknown registration creates a
+vehicle (of `vehicleTypeId`, else the pass's type; audited as `Vehicle`/`Create`). Moving a pass to another
+vehicle without sending `vehicleTypeId` moves the type snapshot to that vehicle's type and keeps the fee (§7.1), so
+`feeDiffers` is recomputed and often becomes `true`. A voided pass cannot be edited (`VALIDATION`). A request that
+changes nothing returns 200 with no audit row. Audit action `AdminUpdate` (old/new values, reason).
+
+**`POST /api/admin/passes/{id}/void`** — `{ "reason", "updatedAt"? }` → the voided `PassDto`; same `reason` and
+`updatedAt` rules; voiding a voided pass returns 200 without a new audit row. Audit action `AdminVoid`.
+
+**`GET /api/admin/passes/{id}/audit`** — the pass's audit rows, newest first, same row shape as `GET /api/admin/audit`
+(`id, entity, entityId, action, oldValues, newValues, reason, actorRole, officerName, deviceId, at`); 404 for an
+unknown pass.
+
+**`PUT /api/admin/vehicles/{id}`** — `{ "vehicleTypeId"?, "regNo"? }` → `{ "id", "regNo", "vehicleTypeId", "isActive" }`.
+Same rules as bus edits: a registration change re-keys the vehicle and must stay unique (`409 CONFLICT`),
+over-long or blank → `VALIDATION`; an unknown `vehicleTypeId` → `VALIDATION`. Existing passes keep their
+snapshots. Audit `Vehicle`/`MasterUpdate`.
+
+**`GET /api/admin/shifts?date=YYYY-MM-DD`** — always both shifts, morning first:
+
+```json
+{ "date": "2026-12-03",
+  "shifts": [ { "shift": "morning", "ticketsPaise": 12550, "passesPaise": 5000, "expectedPaise": 17550,
+                "deposit": { "id": "…", "date": "2026-12-03", "shift": "morning", "amountPaise": 17000,
+                             "expectedAtRecordingPaise": 17550, "note": "Bank slip 17",
+                             "recordedAt": "…", "updatedAt": "…" },
+                "differencePaise": -550, "changedSinceDepositPaise": 0 },
+              { "shift": "evening", "ticketsPaise": 4000, "passesPaise": 7000, "expectedPaise": 11000,
+                "deposit": null, "differencePaise": null, "changedSinceDepositPaise": null } ] }
+```
+
+`expectedPaise` = `ticketsPaise` (non-voided entries' amounts of the shift) + `passesPaise` (non-voided pass
+fees of the shift), computed live. `differencePaise` = deposit − current expected (negative = shortfall);
+`changedSinceDepositPaise` = current expected − `expectedAtRecordingPaise`; both `null` without a deposit.
+
+**`POST /api/admin/deposits`** — `{ "date", "shift", "amountPaise", "note"? }` → 201 with the deposit object above.
+`amountPaise` 0 … 10 000 000 000, `note` ≤ 500. One per (date, shift): a second is `409 CONFLICT`. Stores
+`expectedAtRecordingPaise` = the expected cash at that moment; audit `ShiftDeposit`/`Create`.
+
+**`PUT /api/admin/deposits/{id}`** — `{ "amountPaise", "note"?, "reason" }` → 200 with the deposit. Replaces amount
+and note (a missing `note` clears it); `reason` required (≤ 500); `expectedAtRecordingPaise` never changes. Audit
+`ShiftDeposit`/`AdminUpdate` with old/new `amountPaise` and `note` and the reason (none when nothing changed).
