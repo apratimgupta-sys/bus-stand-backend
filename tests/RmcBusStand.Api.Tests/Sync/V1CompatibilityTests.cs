@@ -123,13 +123,14 @@ public class V1CompatibilityTests : IDisposable
             await db.SaveChangesAsync();
         }
 
-        using var doc = JsonDocument.Parse(await PullTextAsync());
+        var v1Text = await PullTextAsync("/api/sync/pull");
+        using var doc = JsonDocument.Parse(v1Text);
         var root = doc.RootElement;
 
-        // The v1 members come first, in v1 order, with v1 values; v2 members follow.
-        Assert.Equal(
-            ["serverTime", "businessDate", "buses", "officers", "entries", "vehicleTypes", "feeHistory", "vehicles", "passes"],
-            root.EnumerateObject().Select(p => p.Name));
+        // Exactly the v1 members, in v1 order, with v1 values: no v2 member at all.
+        Assert.Equal(["serverTime", "businessDate", "buses", "officers", "entries"], root.EnumerateObject().Select(p => p.Name));
+        foreach (var v2Key in new[] { "vehicleTypes", "feeHistory", "vehicles", "passes", "shift" })
+            Assert.DoesNotContain($"\"{v2Key}\"", v1Text);
         Assert.Equal("\"2026-12-03T10:00:00+00:00\"", root.GetProperty("serverTime").GetRawText());
         Assert.Equal("\"2026-12-03\"", root.GetProperty("businessDate").GetRawText());
 
@@ -138,11 +139,55 @@ public class V1CompatibilityTests : IDisposable
         var officerJson = root.GetProperty("officers").EnumerateArray().Single(o => o.GetProperty("id").GetGuid() == officer.Id);
         Assert.Equal($$"""{"id":"{{officer.Id}}","name":"{{officer.Name}}"}""", officerJson.GetRawText());
 
-        // Entries: the v1 text unchanged, with only "shift" appended (the phone ignores unknown fields).
+        // Entries: the v1 text exactly (no shift).
+        var v1Entry = $$"""{"id":"{{entry.Id}}","busId":"{{bus.Id}}","officerId":"{{officer.Id}}","regNoSnapshot":"{{bus.RegNo}}","busTypeSnapshot":2,"officerNameSnapshot":"{{officer.Name}}","tickets":10,"amountPaise":1260029,"businessDate":"2026-12-03","deviceCreatedAt":"2026-12-03T09:55:00+00:00","isVoided":true,"voidReason":"Wrong bus","clockSuspect":true,"serverReceivedAt":"2026-12-03T10:00:00+00:00","updatedAt":"2026-12-03T10:01:00+00:00"}""";
         var entryJson = root.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == entry.Id);
+        Assert.Equal(v1Entry, entryJson.GetRawText());
+
+        // Any other value of v is still v1.
+        foreach (var url in new[] { "/api/sync/pull?v=1", "/api/sync/pull?v=3", "/api/sync/pull?v=" })
+        {
+            using var other = JsonDocument.Parse(await PullTextAsync(url));
+            Assert.Equal(["serverTime", "businessDate", "buses", "officers", "entries"], other.RootElement.EnumerateObject().Select(p => p.Name));
+        }
+
+        // v=2: the same v1 members first, then the v2 ones; the entry gains only "shift" at the end.
+        using var v2 = JsonDocument.Parse(await PullTextAsync("/api/sync/pull?v=2"));
         Assert.Equal(
-            $$"""{"id":"{{entry.Id}}","busId":"{{bus.Id}}","officerId":"{{officer.Id}}","regNoSnapshot":"{{bus.RegNo}}","busTypeSnapshot":2,"officerNameSnapshot":"{{officer.Name}}","tickets":10,"amountPaise":1260029,"businessDate":"2026-12-03","deviceCreatedAt":"2026-12-03T09:55:00+00:00","isVoided":true,"voidReason":"Wrong bus","clockSuspect":true,"serverReceivedAt":"2026-12-03T10:00:00+00:00","updatedAt":"2026-12-03T10:01:00+00:00","shift":"evening"}""",
-            entryJson.GetRawText());
+            ["serverTime", "businessDate", "buses", "officers", "entries", "vehicleTypes", "feeHistory", "vehicles", "passes"],
+            v2.RootElement.EnumerateObject().Select(p => p.Name));
+        var v2Entry = v2.RootElement.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == entry.Id);
+        Assert.Equal(v1Entry[..^1] + ""","shift":"evening"}""", v2Entry.GetRawText());
+    }
+
+    [Fact]
+    public async Task Pull_is_compressed_when_the_client_accepts_gzip_and_auth_answers_are_not()
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull?v=2");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TokenAsync());
+        request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
+        var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["gzip"], response.Content.Headers.ContentEncoding);
+        await using (var gzip = new System.IO.Compression.GZipStream(await response.Content.ReadAsStreamAsync(), System.IO.Compression.CompressionMode.Decompress))
+        {
+            using var doc = await JsonDocument.ParseAsync(gzip);
+            Assert.True(doc.RootElement.TryGetProperty("vehicles", out _));
+        }
+
+        var plain = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull");
+        plain.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TokenAsync());
+        var uncompressed = await _client.SendAsync(plain);
+        Assert.Empty(uncompressed.Content.Headers.ContentEncoding);
+
+        var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
+        {
+            Content = JsonContent.Create(new { username = TestAuth.OfficerUsername, password = TestAuth.OfficerPassword, deviceId = "device-1" }),
+        };
+        login.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
+        var loginResponse = await _client.SendAsync(login);
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+        Assert.Empty(loginResponse.Content.Headers.ContentEncoding);
     }
 
     // ---- helpers ----
@@ -173,9 +218,9 @@ public class V1CompatibilityTests : IDisposable
         return await response.Content.ReadAsStringAsync();
     }
 
-    private async Task<string> PullTextAsync()
+    private async Task<string> PullTextAsync(string url)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull");
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TokenAsync());
         var response = await _client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

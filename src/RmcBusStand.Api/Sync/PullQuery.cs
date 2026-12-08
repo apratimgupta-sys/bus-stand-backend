@@ -7,8 +7,9 @@ namespace RmcBusStand.Api.Sync;
 
 /// <summary>
 /// Builds the pull snapshot: all buses, active officers, and entries for today and yesterday (IST)
-/// (v1, unchanged apart from each entry's shift); then (v2) every vehicle type, the whole fee
-/// history, active vehicles and passes for today and yesterday.
+/// (v1, unchanged). With <c>v2</c> (the client sent <c>?v=2</c>) it adds each entry's shift, every
+/// vehicle type, the whole fee history, active vehicles and passes for today and yesterday; without
+/// it none of that is read or sent.
 /// </summary>
 public sealed class PullQuery
 {
@@ -23,7 +24,7 @@ public sealed class PullQuery
         _fees = fees;
     }
 
-    public async Task<PullResponse> RunAsync(CancellationToken ct)
+    public async Task<PullResponse> RunAsync(bool v2, CancellationToken ct)
     {
         var now = _clock.UtcNow;
         var today = BusinessDate.FromUtc(now);
@@ -52,6 +53,13 @@ public sealed class PullQuery
             })
             .ToListAsync(ct);
 
+        var entryDtos = entries.Select(e => new EntryDto(
+            e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
+            e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
+            e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt, v2 ? Shifts.Wire(e.Shift) : null)).ToList();
+        if (!v2)
+            return new PullResponse(now, today, buses, officers, entryDtos);
+
         // v2: the same type and fee-history shapes as GET /api/fees.
         var fees = await _fees.ListAsync(ct);
 
@@ -67,11 +75,7 @@ public sealed class PullQuery
             .ToListAsync(ct);
 
         return new PullResponse(
-            now, today, buses, officers,
-            entries.Select(e => new EntryDto(
-                e.Id, e.BusId, e.OfficerId, e.RegNoSnapshot, (int)e.BusTypeSnapshot, e.OfficerNameSnapshot,
-                e.Tickets, (long)(e.Amount * 100m), e.BusinessDate, e.DeviceCreatedAt, e.IsVoided, e.VoidReason,
-                e.ClockSuspect, e.ServerReceivedAt, e.UpdatedAt, Shifts.Wire(e.Shift))).ToList(),
+            now, today, buses, officers, entryDtos,
             fees.Types, fees.History, vehicles,
             passes.Select(p => p.ToDto()).ToList());
     }

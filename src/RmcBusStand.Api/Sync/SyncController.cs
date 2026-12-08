@@ -19,8 +19,13 @@ public sealed class SyncController : ControllerBase
         _pull = pull;
     }
 
+    /// <summary>
+    /// <c>?v=2</c> asks for the v2 members (vehicle types, fee history, vehicles, passes, entry shift).
+    /// Without it, or with any other value, the answer is exactly the v1 snapshot.
+    /// </summary>
     [HttpGet("pull")]
-    public async Task<IActionResult> Pull(CancellationToken ct) => Ok(await _pull.RunAsync(ct));
+    public async Task<IActionResult> Pull([FromQuery(Name = "v")] string? version, CancellationToken ct) =>
+        Ok(await _pull.RunAsync(version == "2", ct));
 
     [HttpPost("push")]
     public async Task<IActionResult> Push([FromBody] PushRequest request, CancellationToken ct)

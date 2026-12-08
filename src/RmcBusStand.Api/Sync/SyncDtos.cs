@@ -89,8 +89,9 @@ public sealed record ItemResult(
 
 /// <summary>
 /// Body of <c>GET /api/sync/pull</c>: the counter's cache refresh. The v1 members come first and
-/// are unchanged; <c>VehicleTypes</c>, <c>FeeHistory</c>, <c>Vehicles</c> and <c>Passes</c> are the
-/// v2 additions (a v1 phone ignores them).
+/// are unchanged. <c>VehicleTypes</c>, <c>FeeHistory</c>, <c>Vehicles</c> and <c>Passes</c> (and each
+/// entry's <c>shift</c>) are the v2 additions, sent only to a client that asks with <c>?v=2</c>;
+/// otherwise they are null and left out, so a v1 phone gets exactly the v1 JSON.
 /// </summary>
 public sealed record PullResponse(
     DateTimeOffset ServerTime,
@@ -98,10 +99,10 @@ public sealed record PullResponse(
     IReadOnlyList<BusDto> Buses,
     IReadOnlyList<OfficerDto> Officers,
     IReadOnlyList<EntryDto> Entries,
-    IReadOnlyList<VehicleTypeDto> VehicleTypes,
-    IReadOnlyList<FeeRowDto> FeeHistory,
-    IReadOnlyList<VehicleDto> Vehicles,
-    IReadOnlyList<PassDto> Passes);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<VehicleTypeDto>? VehicleTypes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<FeeRowDto>? FeeHistory = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<VehicleDto>? Vehicles = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<PassDto>? Passes = null);
 
 public sealed record BusDto(Guid Id, string RegNo, int BusType, bool IsActive);
 
@@ -109,7 +110,7 @@ public sealed record OfficerDto(Guid Id, string Name);
 
 /// <summary>
 /// An entry as the phone stores it. <c>Shift</c> (<c>morning</c>/<c>evening</c>, v2) is set only in
-/// the pull; elsewhere it is null and left out, so the v1 push result <c>entry</c> is unchanged.
+/// a v2 pull; elsewhere it is null and left out, so the v1 pull and push result <c>entry</c> are unchanged.
 /// </summary>
 public sealed record EntryDto(
     Guid Id,

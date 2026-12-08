@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.ResponseCompression;
 using RmcBusStand.Api.Admin;
 using RmcBusStand.Api.Audit;
 using RmcBusStand.Api.Auth;
@@ -21,6 +22,18 @@ builder.Host.UseSerilog((context, services, logger) =>
 });
 
 builder.Services.AddControllers();
+// JSON answers (the sync pull above all) are gzip/brotli-compressed for clients that accept it.
+// HTTPS included: the API authenticates with bearer tokens, not cookies, and the token-bearing
+// /api/auth answers are left uncompressed (see below).
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(["application/problem+json"]);
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
 builder.Services.AddBusStandErrors();
 builder.Services.AddBusStandHealth();
 builder.Services.AddBusStandForwardedHeaders(builder.Configuration);
@@ -47,6 +60,9 @@ builder.Services.AddScoped<RmcBusStand.Api.Fees.FeeService>();
 var app = builder.Build();
 
 app.UseBusStandForwardedHeaders(app.Configuration);
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/api/auth"),
+    branch => branch.UseResponseCompression());
 // Before auth so even 401 responses carry the CORS header and the browser can read them.
 app.UseBusStandCors(app.Configuration);
 app.UseExceptionHandler();

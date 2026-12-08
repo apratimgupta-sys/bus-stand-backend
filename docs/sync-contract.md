@@ -230,10 +230,13 @@ run the same vectors.
 ## 7. v2 additions (vehicles, vehicle passes, fees, shifts)
 
 Everything in sections 1–6 still holds, byte for byte: a push that carries only `officers`,
-`buses` and `entries` gets exactly the v1 results (same order, statuses, codes and JSON), and every
-v1 pull field is unchanged. The additions below are optional members; a v1 phone neither sends
-nor reads them. The only new member inside a v1 object is `shift` on the pull's `entries` (not on
-the `entry` of a push result).
+`buses` and `entries` gets exactly the v1 results (same order, statuses, codes and JSON), and a
+pull without `?v=2` gets exactly the v1 snapshot of §3 (no v2 member anywhere, no `shift` on
+entries). The additions below are optional members; a v1 phone neither sends nor reads them. A v2
+client opts in to the pull additions with `?v=2` (§7.2).
+
+Responses are gzip- or brotli-compressed when the request sends `Accept-Encoding` (all JSON
+answers except `/api/auth/*`). HTTP clients on the phone and in browsers decompress transparently.
 
 ### 7.1 Push: `vehicles` and `passes`
 
@@ -339,7 +342,10 @@ including pending passes in the outbox).
 
 ### 7.2 Pull: new members
 
-`GET /api/sync/pull` returns the v1 members first, unchanged, then four more:
+`GET /api/sync/pull?v=2` returns the v1 members first, unchanged, then four more, and each entry
+gains `shift`. The query parameter is the opt-in: without it, or with any value other than `2`,
+the pull is the v1 snapshot of §3 and none of the members below are read or sent (so a v1 phone
+does not download the vehicle list it would ignore).
 
 ```json
 {
@@ -358,7 +364,7 @@ including pending passes in the outbox).
 }
 ```
 
-- `entries[].shift`: `morning` / `evening`, appended after the v1 fields.
+- `entries[].shift`: `morning` / `evening`, appended after the v1 fields (v2 pull only).
 - `vehicleTypes`: every type, deactivated included, by display order (`sortOrder`, then name);
   the same shape as `GET /api/fees` `types`.
 - `feeHistory`: every fee row of every type, future ones included, newest change first; the same

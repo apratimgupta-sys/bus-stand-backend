@@ -215,7 +215,7 @@ public class PullV2Tests : IDisposable
             new { username = TestAuth.OfficerUsername, password = TestAuth.OfficerPassword, deviceId = "device-1" });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var token = (await login.Content.ReadFromJsonAsync<Tokens>(Json))!.AccessToken;
-        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull");
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull?v=2");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         var response = await _client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

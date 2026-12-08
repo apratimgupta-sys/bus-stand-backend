@@ -940,7 +940,7 @@ public class PushV2Tests : IDisposable
 
     private async Task<JsonElement> PullAsync()
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull");
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/sync/pull?v=2");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TokenAsync());
         var response = await _client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
