@@ -327,7 +327,7 @@ and mark it `needsAdmin`:
 ```json
 { "id": "uuid", "status": "rejected", "code": "DAY_LOCKED",
   "pass": { "id": "uuid", "vehicleId": "uuid", "regNoSnapshot": "JH01CD5678",
-            "vehicleTypeId": "uuid", "vehicleTypeName": "Car", "feePaise": 5000, "feeDiffers": false,
+            "vehicleTypeId": "uuid", "vehicleTypeNameSnapshot": "Car", "feePaise": 5000, "feeDiffers": false,
             "officerId": "uuid", "officerNameSnapshot": "Rakesh Kumar", "businessDate": "2026-12-02",
             "shift": "evening", "deviceCreatedAt": "2026-12-02T09:13:00+00:00", "isVoided": false,
             "voidReason": null, "updatedAt": "2026-12-02T09:13:05+00:00" } }
@@ -351,7 +351,7 @@ including pending passes in the outbox).
                     "createdAt": "2026-12-08T00:00:00+00:00" } ],
   "vehicles": [ { "id": "uuid", "regNo": "JH01CD5678", "vehicleTypeId": "uuid", "isActive": true } ],
   "passes": [ { "id": "uuid", "vehicleId": "uuid", "regNoSnapshot": "JH01CD5678", "vehicleTypeId": "uuid",
-                "vehicleTypeName": "Car", "feePaise": 5000, "feeDiffers": false, "officerId": "uuid",
+                "vehicleTypeNameSnapshot": "Car", "feePaise": 5000, "feeDiffers": false, "officerId": "uuid",
                 "officerNameSnapshot": "Rakesh Kumar", "businessDate": "2026-12-03", "shift": "evening",
                 "deviceCreatedAt": "2026-12-03T09:13:00+00:00", "isVoided": false, "voidReason": null,
                 "updatedAt": "2026-12-03T09:13:05+00:00" } ]

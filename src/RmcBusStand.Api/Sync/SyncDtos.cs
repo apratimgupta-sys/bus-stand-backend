@@ -141,7 +141,7 @@ public sealed record PassDto(
     Guid VehicleId,
     string RegNoSnapshot,
     Guid VehicleTypeId,
-    string VehicleTypeName,
+    string VehicleTypeNameSnapshot,
     long FeePaise,
     bool FeeDiffers,
     Guid OfficerId,

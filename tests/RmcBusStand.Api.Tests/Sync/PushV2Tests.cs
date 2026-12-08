@@ -265,7 +265,7 @@ public class PushV2Tests : IDisposable
         var pass = await check.VehiclePasses.AsNoTracking().SingleAsync(p => p.Id == passId);
         Assert.Equal((50.00m, false, typeName), (pass.Fee, pass.FeeDiffers, pass.VehicleTypeNameSnapshot));
         var pulled = (await PullAsync()).GetProperty("passes").EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == passId);
-        Assert.Equal((5_000L, typeName), (pulled.GetProperty("feePaise").GetInt64(), pulled.GetProperty("vehicleTypeName").GetString()));
+        Assert.Equal((5_000L, typeName), (pulled.GetProperty("feePaise").GetInt64(), pulled.GetProperty("vehicleTypeNameSnapshot").GetString()));
     }
 
     [Fact]
@@ -311,6 +311,38 @@ public class PushV2Tests : IDisposable
             passes: [PassCreate(passOnLocal, b, officerId, tempo, feePaise: 2_000)]));
         Assert.Equal([new Result(a, "accepted", null, null), new Result(b, "merged", a, null), new Result(passOnLocal, "accepted", null, null)], both);
         Assert.Equal(a, (await db.VehiclePasses.AsNoTracking().SingleAsync(p => p.Id == passOnLocal)).VehicleId);
+    }
+
+    [Fact]
+    public async Task Pass_on_a_vehicle_rejected_in_the_same_push_is_rejected_VALIDATION_and_nothing_is_stored()
+    {
+        var suffix = Suffix();
+        var (type, _) = await NewTypeAsync(50m);
+        var (officerId, badVehicle, passId) = (NewId(), NewId(), NewId());
+        var reg21 = ("JR" + suffix).PadRight(21, 'Z');
+
+        var results = await PushAsync(Payload(
+            officers: [Officer(officerId, $"Reject Officer {suffix}")],
+            vehicles: [Vehicle(badVehicle, reg21, type)],
+            passes: [PassCreate(passId, badVehicle, officerId, type, feePaise: 5_000)]));
+
+        Assert.Equal(
+            [
+                new Result(officerId, "accepted", null, null),
+                new Result(badVehicle, "rejected", null, "VALIDATION"),
+                new Result(passId, "rejected", null, "VALIDATION"),
+            ],
+            results);
+        await using var db = _postgres.CreateDbContext();
+        Assert.False(await db.Vehicles.AnyAsync(v => v.Id == badVehicle));
+        Assert.False(await db.VehicleAliases.AnyAsync(a => a.AliasId == badVehicle));
+        Assert.False(await db.VehiclePasses.AnyAsync(p => p.Id == passId));
+        Assert.False(await db.AuditLogs.AnyAsync(a => a.EntityId == badVehicle || a.EntityId == passId));
+        Assert.False(await db.AppliedOps.AnyAsync(o => o.PassId == passId));
+        var rejected = await db.RejectedItems.AsNoTracking()
+            .Where(r => r.ItemId == badVehicle || r.ItemId == passId).OrderBy(r => r.Id).ToListAsync();
+        Assert.Equal([(badVehicle, "vehicle", "create", "VALIDATION"), (passId, "pass", "create", "VALIDATION")],
+            rejected.Select(r => (r.ItemId, r.Kind, r.Op, r.Code)));
     }
 
     [Fact]
@@ -584,7 +616,7 @@ public class PushV2Tests : IDisposable
             Assert.Equal(("rejected", "DAY_LOCKED"), (r.GetProperty("status").GetString(), r.GetProperty("code").GetString()));
             var pass = r.GetProperty("pass");
             Assert.Equal((locked, vehicleId, typeName, 5_000L, "2026-12-02", "evening", false),
-                (pass.GetProperty("id").GetGuid(), pass.GetProperty("vehicleId").GetGuid(), pass.GetProperty("vehicleTypeName").GetString(),
+                (pass.GetProperty("id").GetGuid(), pass.GetProperty("vehicleId").GetGuid(), pass.GetProperty("vehicleTypeNameSnapshot").GetString(),
                     pass.GetProperty("feePaise").GetInt64(), pass.GetProperty("businessDate").GetString(),
                     pass.GetProperty("shift").GetString(), pass.GetProperty("isVoided").GetBoolean()));
         }

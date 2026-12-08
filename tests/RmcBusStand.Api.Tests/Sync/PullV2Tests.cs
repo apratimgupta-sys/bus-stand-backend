@@ -129,7 +129,7 @@ public class PullV2Tests : IDisposable
         Assert.Equal([today.Id, yesterday.Id], mine.Select(p => p.GetProperty("id").GetGuid()));
         Assert.DoesNotContain(passes, p => p.GetProperty("id").GetGuid() == older.Id || p.GetProperty("id").GetGuid() == tomorrow.Id);
         Assert.Equal(
-            $$"""{"id":"{{today.Id}}","vehicleId":"{{vehicle.Id}}","regNoSnapshot":"{{vehicle.RegNo}}","vehicleTypeId":"{{VehicleSeed.Car}}","vehicleTypeName":"Car","feePaise":4550,"feeDiffers":true,"officerId":"{{officer.Id}}","officerNameSnapshot":"{{officer.Name}}","businessDate":"2026-12-03","shift":"evening","deviceCreatedAt":"2026-12-03T10:00:00+00:00","isVoided":true,"voidReason":"Wrong vehicle","updatedAt":"2026-12-03T10:00:00+00:00"}""",
+            $$"""{"id":"{{today.Id}}","vehicleId":"{{vehicle.Id}}","regNoSnapshot":"{{vehicle.RegNo}}","vehicleTypeId":"{{VehicleSeed.Car}}","vehicleTypeNameSnapshot":"Car","feePaise":4550,"feeDiffers":true,"officerId":"{{officer.Id}}","officerNameSnapshot":"{{officer.Name}}","businessDate":"2026-12-03","shift":"evening","deviceCreatedAt":"2026-12-03T10:00:00+00:00","isVoided":true,"voidReason":"Wrong vehicle","updatedAt":"2026-12-03T10:00:00+00:00"}""",
             mine[0].GetRawText());
         Assert.Equal(("morning", "2026-12-02", false, 5_000L),
             (mine[1].GetProperty("shift").GetString(), mine[1].GetProperty("businessDate").GetString(),
