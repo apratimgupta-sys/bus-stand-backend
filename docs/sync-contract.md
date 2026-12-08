@@ -453,5 +453,8 @@ fees of the shift), computed live. `differencePaise` = deposit − current expec
 `expectedAtRecordingPaise` = the expected cash at that moment; audit `ShiftDeposit`/`Create`.
 
 **`PUT /api/admin/deposits/{id}`** — `{ "amountPaise", "note"?, "reason" }` → 200 with the deposit. Replaces amount
-and note (a missing `note` clears it); `reason` required (≤ 500); `expectedAtRecordingPaise` never changes. Audit
-`ShiftDeposit`/`AdminUpdate` with old/new `amountPaise` and `note` and the reason (none when nothing changed).
+and note (a missing `note` clears it); `reason` required (≤ 500). It also re-snapshots `expectedAtRecordingPaise` to
+the current expected cash of that shift (read in the same snapshot as the update), so `changedSinceDepositPaise` is
+0 right after a correction. Audit `ShiftDeposit`/`AdminUpdate` with old/new `amountPaise`, `note` and
+`expectedAtRecordingPaise` and the reason (none when none of the three changed). Two corrections at once: the last
+write wins, both audited.

@@ -13,7 +13,8 @@ namespace RmcBusStand.Api.Admin;
 
 /// <summary>
 /// Admin-only cash deposits, one per (business date, shift). Recording stores the expected cash at that
-/// moment; a correction changes amount and note (reason required, audited) and never that stored figure.
+/// moment; a correction changes amount and note (reason required, audited) and re-snapshots that stored
+/// figure to the expected cash at the moment of the correction.
 /// <c>Code</c> on a failed outcome is VALIDATION, NOT_FOUND or CONFLICT.
 /// </summary>
 public sealed class DepositService
@@ -84,8 +85,40 @@ public sealed class DepositService
         return Outcome<DepositDto>.Ok(deposit.ToDto());
     }
 
+    /// <summary>
+    /// Replaces amount and note, and re-snapshots <c>ExpectedAtRecording</c> to the current expected cash
+    /// (the admin has looked at today's figure), so "changed since deposit" is 0 right after a correction.
+    /// The read of the expected cash and the update share one RepeatableRead snapshot, as in recording.
+    /// No audit row and no write when nothing (amount, note, expected) changes.
+    /// </summary>
     public async Task<Outcome<DepositDto>> CorrectAsync(Guid id, CorrectDepositRequest request, CancellationToken ct)
     {
+        // Two corrections of one deposit at once: the later one hits a serialization failure under
+        // RepeatableRead; run it again on a fresh snapshot, so the last write wins (R-V6), both audited.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await CorrectOnceAsync(id, request, ct);
+            }
+            catch (Exception ex) when (attempt < 5 && IsSerializationFailure(ex))
+            {
+                _db.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    private static bool IsSerializationFailure(Exception? ex)
+    {
+        for (; ex is not null; ex = ex.InnerException)
+            if (ex is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure })
+                return true;
+        return false;
+    }
+
+    private async Task<Outcome<DepositDto>> CorrectOnceAsync(Guid id, CorrectDepositRequest request, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var deposit = await _db.ShiftDeposits.SingleOrDefaultAsync(d => d.Id == id, ct);
         if (deposit is null)
             return Outcome<DepositDto>.Fail("NOT_FOUND");
@@ -95,15 +128,25 @@ public sealed class DepositService
 
         var amount = request.AmountPaise!.Value / 100m;
         var note = NullIfBlank(request.Note);
-        if (amount != deposit.Amount || note != deposit.Note)
+        var expected = await _summary.ExpectedPaiseAsync(deposit.BusinessDate, deposit.Shift, ct);
+        var expectedAmount = expected / 100m;
+        if (amount != deposit.Amount || note != deposit.Note || expectedAmount != deposit.ExpectedAtRecording)
         {
             _audit.Add("ShiftDeposit", id, "AdminUpdate",
-                new { amountPaise = FeeService.ToPaise(deposit.Amount), note = deposit.Note },
-                new { amountPaise = request.AmountPaise, note }, Admin, request.Reason.Trim());
+                new
+                {
+                    amountPaise = FeeService.ToPaise(deposit.Amount),
+                    note = deposit.Note,
+                    expectedAtRecordingPaise = FeeService.ToPaise(deposit.ExpectedAtRecording),
+                },
+                new { amountPaise = request.AmountPaise, note, expectedAtRecordingPaise = expected },
+                Admin, request.Reason.Trim());
             deposit.Amount = amount;
             deposit.Note = note;
+            deposit.ExpectedAtRecording = expectedAmount;
             deposit.UpdatedAt = _clock.UtcNow.ToUniversalTime();
             await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
         return Outcome<DepositDto>.Ok(deposit.ToDto());
     }

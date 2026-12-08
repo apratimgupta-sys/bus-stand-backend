@@ -222,7 +222,7 @@ public class ShiftSummaryTests : AdminApiTestBase
     // ---- PUT /api/admin/deposits/{id} ----
 
     [Fact]
-    public async Task Correcting_a_deposit_updates_amount_and_note_audits_with_reason_and_keeps_expected_at_recording()
+    public async Task Correcting_a_deposit_updates_amount_and_note_audits_with_reason_and_resnapshots_expected()
     {
         var day = NewDay();
         await SeedEntryAsync(day, 10_000, Shift.Morning);
@@ -230,21 +230,59 @@ public class ShiftSummaryTests : AdminApiTestBase
             new { date = $"{day:yyyy-MM-dd}", shift = "morning", amountPaise = 9_000, note = "slip 1" }));
         var id = created.GetProperty("id").GetGuid();
         await SeedEntryAsync(day, 700, Shift.Morning); // expected is now 10_700
+        var before = await ShiftAsync(day, "morning");
+        Assert.Equal((-1_700L, 700L), (Paise(before, "differencePaise"), Paise(before, "changedSinceDepositPaise")));
 
         var response = await AdminSendAsync(HttpMethod.Put, $"/api/admin/deposits/{id}",
-            new { amountPaise = 9_500, note = "slip 1 + 2", reason = "Second slip found" });
+            new { amountPaise = 10_700, note = "slip 1 + 2", reason = "Second slip found" });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await BodyAsync(response);
-        Assert.Equal((9_500L, 10_000L, "slip 1 + 2"), (Paise(body, "amountPaise"), Paise(body, "expectedAtRecordingPaise"), body.GetProperty("note").GetString()));
+        Assert.Equal((10_700L, 10_700L, "slip 1 + 2"), (Paise(body, "amountPaise"), Paise(body, "expectedAtRecordingPaise"), body.GetProperty("note").GetString()));
         var morning = await ShiftAsync(day, "morning");
-        Assert.Equal((-1_200L, 700L), (Paise(morning, "differencePaise"), Paise(morning, "changedSinceDepositPaise")));
+        Assert.Equal((0L, 0L), (Paise(morning, "differencePaise"), Paise(morning, "changedSinceDepositPaise")));
         var audit = (await AuditRowsAsync(id)).Last();
         Assert.Equal(("ShiftDeposit", "AdminUpdate", "Second slip found", "Admin"), (audit.Entity, audit.Action, audit.Reason, audit.ActorRole));
-        Assert.Equal(9_000, JsonDocument.Parse(audit.OldValues).RootElement.GetProperty("amountPaise").GetInt64());
-        Assert.Equal(9_500, JsonDocument.Parse(audit.NewValues).RootElement.GetProperty("amountPaise").GetInt64());
+        using var oldValues = JsonDocument.Parse(audit.OldValues);
+        using var newValues = JsonDocument.Parse(audit.NewValues);
+        Assert.Equal((9_000L, 10_000L), (oldValues.RootElement.GetProperty("amountPaise").GetInt64(), oldValues.RootElement.GetProperty("expectedAtRecordingPaise").GetInt64()));
+        Assert.Equal((10_700L, 10_700L), (newValues.RootElement.GetProperty("amountPaise").GetInt64(), newValues.RootElement.GetProperty("expectedAtRecordingPaise").GetInt64()));
         await using var db = Postgres.CreateDbContext();
-        Assert.Equal(100.00m, (await db.ShiftDeposits.AsNoTracking().SingleAsync(d => d.Id == id)).ExpectedAtRecording);
+        Assert.Equal(107.00m, (await db.ShiftDeposits.AsNoTracking().SingleAsync(d => d.Id == id)).ExpectedAtRecording);
+    }
+
+    [Fact]
+    public async Task Correcting_with_the_same_amount_after_a_late_record_only_resnapshots_expected_and_audits_it()
+    {
+        var day = NewDay();
+        await SeedEntryAsync(day, 10_000, Shift.Evening);
+        var created = await BodyAsync(await AdminSendAsync(HttpMethod.Post, "/api/admin/deposits",
+            new { date = $"{day:yyyy-MM-dd}", shift = "evening", amountPaise = 10_000 }));
+        var id = created.GetProperty("id").GetGuid();
+        await SeedEntryAsync(day, 500, Shift.Evening);
+
+        var response = await AdminSendAsync(HttpMethod.Put, $"/api/admin/deposits/{id}", new { amountPaise = 10_000, reason = "Late entry seen" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var evening = await ShiftAsync(day, "evening");
+        Assert.Equal((10_500L, -500L, 0L), (Paise(evening.GetProperty("deposit"), "expectedAtRecordingPaise"), Paise(evening, "differencePaise"), Paise(evening, "changedSinceDepositPaise")));
+        Assert.Equal(2, (await AuditRowsAsync(id)).Count);
+    }
+
+    [Fact]
+    public async Task Concurrent_corrections_of_one_deposit_both_succeed_and_the_last_write_wins()
+    {
+        var day = NewDay();
+        var created = await BodyAsync(await AdminSendAsync(HttpMethod.Post, "/api/admin/deposits",
+            new { date = $"{day:yyyy-MM-dd}", shift = "morning", amountPaise = 1_000 }));
+        var id = created.GetProperty("id").GetGuid();
+
+        var responses = await Task.WhenAll(Enumerable.Range(1, 3).Select(i =>
+            AdminSendAsync(HttpMethod.Put, $"/api/admin/deposits/{id}", new { amountPaise = 1_000 + i, reason = $"fix {i}" })));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        var amount = Paise((await ShiftAsync(day, "morning")).GetProperty("deposit"), "amountPaise");
+        Assert.InRange(amount, 1_001L, 1_003L);
     }
 
     [Fact]
