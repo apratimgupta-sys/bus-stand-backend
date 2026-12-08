@@ -37,6 +37,7 @@ builder.Services.AddScoped<MasterWriter>();
 builder.Services.AddScoped<PushProcessor>();
 builder.Services.AddScoped<PullQuery>();
 builder.Services.AddScoped<MasterAdmin>();
+builder.Services.AddScoped<RmcBusStand.Api.Fees.FeeService>();
 
 var app = builder.Build();
 
