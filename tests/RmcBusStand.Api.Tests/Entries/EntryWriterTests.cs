@@ -117,6 +117,54 @@ public class EntryWriterTests
         Assert.NotNull(await SummaryAsync(Today, bus.Id));
     }
 
+    [Theory]
+    [InlineData("2026-12-03T07:29:59Z", Shift.Morning)] // 12:59:59 IST
+    [InlineData("2026-12-03T07:30:00Z", Shift.Evening)] // 13:00:00 IST
+    public async Task Create_sets_shift_from_the_device_time_when_the_clock_is_trusted(string deviceUtc, Shift expected)
+    {
+        _clock.UtcNow = DateTimeOffset.Parse(deviceUtc).AddMinutes(1);
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: DateTimeOffset.Parse(deviceUtc));
+
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+
+        var entry = await EntryAsync(command.Id);
+        Assert.False(entry.ClockSuspect);
+        Assert.Equal(expected, entry.Shift);
+    }
+
+    [Fact]
+    public async Task Create_sets_shift_from_the_server_time_when_the_clock_is_suspect()
+    {
+        // Server 10:00Z = 15:30 IST (evening). A reset device clock says 1970 (04:00 IST would be morning).
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: DateTimeOffset.UnixEpoch.AddHours(-1).AddMinutes(30));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+        var entry = await EntryAsync(command.Id);
+        Assert.True(entry.ClockSuspect);
+        Assert.Equal(Shift.Evening, entry.Shift);
+
+        // Server 03:00Z = 08:30 IST (morning), device far in the future (evening).
+        _clock.UtcNow = new DateTimeOffset(2026, 12, 3, 3, 0, 0, TimeSpan.Zero);
+        var ahead = NewCreate(bus, officer, deviceCreatedAt: _clock.UtcNow.AddHours(6));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(ahead));
+        var aheadEntry = await EntryAsync(ahead.Id);
+        Assert.True(aheadEntry.ClockSuspect);
+        Assert.Equal(Shift.Morning, aheadEntry.Shift);
+    }
+
+    [Fact]
+    public async Task Create_more_than_72h_behind_takes_shift_from_the_device_time_like_the_date()
+    {
+        // Server 10:00Z (evening). Device 80h earlier = 02:00Z... pick a device time of 03:00Z (08:30 IST, morning).
+        _clock.UtcNow = new DateTimeOffset(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
+        var (bus, officer) = await SeedAsync();
+        var command = NewCreate(bus, officer, deviceCreatedAt: new DateTimeOffset(2026, 11, 29, 3, 0, 0, TimeSpan.Zero));
+        Assert.Equal(WriteResult.Accepted, await CreateAsync(command));
+        var entry = await EntryAsync(command.Id);
+        Assert.Equal((new DateOnly(2026, 11, 29), true, Shift.Morning), (entry.BusinessDate, entry.ClockSuspect, entry.Shift));
+    }
+
     [Fact]
     public async Task Device_clock_before_the_floor_uses_server_date_and_sets_clock_suspect()
     {

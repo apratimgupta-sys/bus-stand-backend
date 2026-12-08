@@ -1,3 +1,5 @@
+using RmcBusStand.Api.Domain;
+
 namespace RmcBusStand.Api.Data.Entities;
 
 public class Entry
@@ -13,6 +15,8 @@ public class Entry
     public int Tickets { get; set; }
     public decimal Amount { get; set; }
     public DateOnly BusinessDate { get; set; }
+    /// <summary>Set by EntryWriter from the same instant as BusinessDate. The initializer only keeps hand-built rows valid.</summary>
+    public Shift Shift { get; set; } = Shift.Morning;
     public DateTimeOffset DeviceCreatedAt { get; set; }
     public DateTimeOffset ServerReceivedAt { get; set; }
     public string DeviceId { get; set; } = string.Empty;

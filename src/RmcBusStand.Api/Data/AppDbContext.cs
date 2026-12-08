@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RmcBusStand.Api.Data.Entities;
+using RmcBusStand.Api.Domain;
 
 namespace RmcBusStand.Api.Data;
 
@@ -21,6 +22,12 @@ public class AppDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<RejectedItem> RejectedItems => Set<RejectedItem>();
     public DbSet<AppliedOp> AppliedOps => Set<AppliedOp>();
+    public DbSet<VehicleType> VehicleTypes => Set<VehicleType>();
+    public DbSet<VehicleFee> VehicleFees => Set<VehicleFee>();
+    public DbSet<Vehicle> Vehicles => Set<Vehicle>();
+    public DbSet<VehicleAlias> VehicleAliases => Set<VehicleAlias>();
+    public DbSet<VehiclePass> VehiclePasses => Set<VehiclePass>();
+    public DbSet<ShiftDeposit> ShiftDeposits => Set<ShiftDeposit>();
 
     /// <summary>
     /// The one place provider and naming options are set; shared by Program,
@@ -38,6 +45,7 @@ public class AppDbContext : DbContext
         ConfigureAuditLog(modelBuilder);
         ConfigureRejectedItems(modelBuilder);
         ConfigureAppliedOps(modelBuilder);
+        ConfigureVehiclePass(modelBuilder);
     }
 
     private static void ConfigureAuth(ModelBuilder modelBuilder)
@@ -108,11 +116,13 @@ public class AppDbContext : DbContext
             {
                 t.HasCheckConstraint("ck_entries_tickets", "tickets >= 0");
                 t.HasCheckConstraint("ck_entries_amount", "amount >= 0");
+                t.HasCheckConstraint("ck_entries_shift", "shift IN (1, 2)");
             });
             b.HasKey(x => x.Id);
             b.Property(x => x.Id).ValueGeneratedNever();
             b.Property(x => x.BusTypeSnapshot).HasConversion<short>();
             b.Property(x => x.Amount).HasPrecision(12, 2);
+            b.Property(x => x.Shift).HasConversion<short>();
             b.Property(x => x.ClockSuspect).HasDefaultValue(false).ValueGeneratedNever();
             b.Property(x => x.IsVoided).HasDefaultValue(false).ValueGeneratedNever();
 
@@ -176,6 +186,101 @@ public class AppDbContext : DbContext
             b.Property(x => x.OpId).ValueGeneratedNever();
             b.HasOne<Entry>().WithMany().HasForeignKey(x => x.EntryId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x => x.EntryId).HasDatabaseName("ix_applied_ops_entry_id");
+        });
+    }
+    private static void ConfigureVehiclePass(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<VehicleType>(b =>
+        {
+            b.ToTable("vehicle_types");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.Property(x => x.Name).HasMaxLength(60);
+            b.Property(x => x.IsActive).HasDefaultValue(true).ValueGeneratedNever();
+            b.HasData(VehicleSeed.Types.Select(t => new VehicleType
+            {
+                Id = t.Id,
+                Name = t.Name,
+                SortOrder = t.SortOrder,
+                IsActive = true,
+                CreatedAt = VehicleSeed.SeededAt,
+            }));
+        });
+
+        modelBuilder.Entity<VehicleFee>(b =>
+        {
+            b.ToTable("vehicle_fees", t => t.HasCheckConstraint("ck_vehicle_fees_fee", "fee >= 0"));
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.Property(x => x.Fee).HasPrecision(12, 2);
+            b.Property(x => x.ChangedByRole).HasMaxLength(20);
+            b.HasOne(x => x.VehicleType).WithMany().HasForeignKey(x => x.VehicleTypeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => new { x.VehicleTypeId, x.EffectiveFrom }).HasDatabaseName("ix_vehicle_fees_vehicle_type_id_effective_from");
+            b.HasData(VehicleSeed.Types.Select(t => new VehicleFee
+            {
+                Id = t.FeeId,
+                VehicleTypeId = t.Id,
+                Fee = t.Fee,
+                EffectiveFrom = VehicleSeed.FeeEffectiveFrom,
+                ChangedByRole = "System",
+                Reason = "Initial fee",
+                CreatedAt = VehicleSeed.SeededAt,
+            }));
+        });
+
+        modelBuilder.Entity<Vehicle>(b =>
+        {
+            b.ToTable("vehicles");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.Property(x => x.IsActive).HasDefaultValue(true).ValueGeneratedNever();
+            b.HasOne(x => x.VehicleType).WithMany().HasForeignKey(x => x.VehicleTypeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => x.RegKey).IsUnique().HasDatabaseName("ix_vehicles_reg_key");
+        });
+
+        modelBuilder.Entity<VehicleAlias>(b =>
+        {
+            b.ToTable("vehicle_aliases");
+            b.HasKey(x => x.AliasId);
+            b.Property(x => x.AliasId).ValueGeneratedNever();
+            b.HasOne(x => x.Canonical).WithMany().HasForeignKey(x => x.CanonicalId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => x.CanonicalId).HasDatabaseName("ix_vehicle_aliases_canonical_id");
+        });
+
+        modelBuilder.Entity<VehiclePass>(b =>
+        {
+            b.ToTable("vehicle_passes", t =>
+            {
+                t.HasCheckConstraint("ck_vehicle_passes_fee", "fee >= 0");
+                t.HasCheckConstraint("ck_vehicle_passes_shift", "shift IN (1, 2)");
+            });
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.Property(x => x.Fee).HasPrecision(12, 2);
+            b.Property(x => x.Shift).HasConversion<short>();
+            b.Property(x => x.FeeDiffers).HasDefaultValue(false).ValueGeneratedNever();
+            b.Property(x => x.ClockSuspect).HasDefaultValue(false).ValueGeneratedNever();
+            b.Property(x => x.IsVoided).HasDefaultValue(false).ValueGeneratedNever();
+            b.HasOne(x => x.Vehicle).WithMany().HasForeignKey(x => x.VehicleId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(x => x.VehicleType).WithMany().HasForeignKey(x => x.VehicleTypeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(x => x.Officer).WithMany().HasForeignKey(x => x.OfficerId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => x.BusinessDate).HasDatabaseName("ix_vehicle_passes_business_date");
+            b.HasIndex(x => new { x.VehicleId, x.BusinessDate }).HasDatabaseName("ix_vehicle_passes_vehicle_id_business_date");
+        });
+
+        modelBuilder.Entity<ShiftDeposit>(b =>
+        {
+            b.ToTable("shift_deposits", t =>
+            {
+                t.HasCheckConstraint("ck_shift_deposits_amount", "amount >= 0");
+                t.HasCheckConstraint("ck_shift_deposits_shift", "shift IN (1, 2)");
+            });
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).ValueGeneratedNever();
+            b.Property(x => x.Shift).HasConversion<short>();
+            b.Property(x => x.Amount).HasPrecision(12, 2);
+            b.Property(x => x.ExpectedAtRecording).HasPrecision(12, 2);
+            b.HasIndex(x => new { x.BusinessDate, x.Shift }).IsUnique().HasDatabaseName("ix_shift_deposits_business_date_shift");
         });
     }
 }

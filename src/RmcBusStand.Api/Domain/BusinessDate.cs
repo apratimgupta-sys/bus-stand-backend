@@ -26,8 +26,20 @@ public static class BusinessDate
     public static (DateOnly Date, bool ClockSuspect) Resolve(
         DateTimeOffset deviceCreatedAt, DateTimeOffset serverNow, DateTimeOffset minDeviceTime)
     {
-        if (deviceCreatedAt < minDeviceTime || deviceCreatedAt - serverNow > MaxDeviceLead)
+        if (UsesServerTime(deviceCreatedAt, serverNow, minDeviceTime))
             return (FromUtc(serverNow), true);
         return (FromUtc(deviceCreatedAt), serverNow - deviceCreatedAt > MaxDeviceLag);
     }
+
+    /// <summary>
+    /// The instant <see cref="Resolve"/> takes the business date from: the server time when the
+    /// device clock is reset or ahead, otherwise the device time. The shift must come from this
+    /// same instant.
+    /// </summary>
+    public static DateTimeOffset ResolveInstant(
+        DateTimeOffset deviceCreatedAt, DateTimeOffset serverNow, DateTimeOffset minDeviceTime) =>
+        UsesServerTime(deviceCreatedAt, serverNow, minDeviceTime) ? serverNow : deviceCreatedAt;
+
+    private static bool UsesServerTime(DateTimeOffset deviceCreatedAt, DateTimeOffset serverNow, DateTimeOffset minDeviceTime) =>
+        deviceCreatedAt < minDeviceTime || deviceCreatedAt - serverNow > MaxDeviceLead;
 }

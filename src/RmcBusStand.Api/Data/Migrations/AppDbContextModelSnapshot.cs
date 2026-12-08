@@ -289,6 +289,10 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("server_received_at");
 
+                    b.Property<short>("Shift")
+                        .HasColumnType("smallint")
+                        .HasColumnName("shift");
+
                     b.Property<int>("Tickets")
                         .HasColumnType("integer")
                         .HasColumnName("tickets");
@@ -319,6 +323,8 @@ namespace RmcBusStand.Api.Data.Migrations
                     b.ToTable("entries", null, t =>
                         {
                             t.HasCheckConstraint("ck_entries_amount", "amount >= 0");
+
+                            t.HasCheckConstraint("ck_entries_shift", "shift IN (1, 2)");
 
                             t.HasCheckConstraint("ck_entries_tickets", "tickets >= 0");
                         });
@@ -491,6 +497,61 @@ namespace RmcBusStand.Api.Data.Migrations
                     b.ToTable("rejected_items", (string)null);
                 });
 
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.ShiftDeposit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date")
+                        .HasColumnName("business_date");
+
+                    b.Property<decimal>("ExpectedAtRecording")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("expected_at_recording");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("text")
+                        .HasColumnName("note");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<Guid>("RecordedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recorded_by_user_id");
+
+                    b.Property<short>("Shift")
+                        .HasColumnType("smallint")
+                        .HasColumnName("shift");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_shift_deposits");
+
+                    b.HasIndex("BusinessDate", "Shift")
+                        .IsUnique()
+                        .HasDatabaseName("ix_shift_deposits_business_date_shift");
+
+                    b.ToTable("shift_deposits", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_shift_deposits_amount", "amount >= 0");
+
+                            t.HasCheckConstraint("ck_shift_deposits_shift", "shift IN (1, 2)");
+                        });
+                });
+
             modelBuilder.Entity("RmcBusStand.Api.Data.Entities.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -531,6 +592,358 @@ namespace RmcBusStand.Api.Data.Migrations
                     b.ToTable("users", null, t =>
                         {
                             t.HasCheckConstraint("ck_users_role", "role IN ('Officer', 'Admin')");
+                        });
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.Vehicle", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("RegKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("reg_key");
+
+                    b.Property<string>("RegNo")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("reg_no");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("VehicleTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vehicle_type_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vehicles");
+
+                    b.HasIndex("RegKey")
+                        .IsUnique()
+                        .HasDatabaseName("ix_vehicles_reg_key");
+
+                    b.HasIndex("VehicleTypeId")
+                        .HasDatabaseName("ix_vehicles_vehicle_type_id");
+
+                    b.ToTable("vehicles", (string)null);
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehicleAlias", b =>
+                {
+                    b.Property<Guid>("AliasId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("alias_id");
+
+                    b.Property<Guid>("CanonicalId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("canonical_id");
+
+                    b.HasKey("AliasId")
+                        .HasName("pk_vehicle_aliases");
+
+                    b.HasIndex("CanonicalId")
+                        .HasDatabaseName("ix_vehicle_aliases_canonical_id");
+
+                    b.ToTable("vehicle_aliases", (string)null);
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehicleFee", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ChangedByRole")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("changed_by_role");
+
+                    b.Property<Guid?>("ChangedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("changed_by_user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("effective_from");
+
+                    b.Property<decimal>("Fee")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("fee");
+
+                    b.Property<Guid?>("OfficerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("officer_id");
+
+                    b.Property<string>("OfficerNameSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("officer_name_snapshot");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("VehicleTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vehicle_type_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vehicle_fees");
+
+                    b.HasIndex("VehicleTypeId", "EffectiveFrom")
+                        .HasDatabaseName("ix_vehicle_fees_vehicle_type_id_effective_from");
+
+                    b.ToTable("vehicle_fees", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_vehicle_fees_fee", "fee >= 0");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f1"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 150m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000001")
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f2"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 150m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000002")
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f3"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 50m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000003")
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f4"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 50m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000004")
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f5"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 20m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000005")
+                        });
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehiclePass", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date")
+                        .HasColumnName("business_date");
+
+                    b.Property<bool>("ClockSuspect")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("clock_suspect");
+
+                    b.Property<DateTimeOffset>("DeviceCreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("device_created_at");
+
+                    b.Property<string>("DeviceId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("device_id");
+
+                    b.Property<decimal>("Fee")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("fee");
+
+                    b.Property<bool>("FeeDiffers")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("fee_differs");
+
+                    b.Property<bool>("IsVoided")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_voided");
+
+                    b.Property<Guid>("OfficerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("officer_id");
+
+                    b.Property<string>("OfficerNameSnapshot")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("officer_name_snapshot");
+
+                    b.Property<string>("RegNoSnapshot")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("reg_no_snapshot");
+
+                    b.Property<DateTimeOffset>("ServerReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("server_received_at");
+
+                    b.Property<short>("Shift")
+                        .HasColumnType("smallint")
+                        .HasColumnName("shift");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("VehicleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vehicle_id");
+
+                    b.Property<Guid>("VehicleTypeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vehicle_type_id");
+
+                    b.Property<string>("VehicleTypeNameSnapshot")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("vehicle_type_name_snapshot");
+
+                    b.Property<string>("VoidReason")
+                        .HasColumnType("text")
+                        .HasColumnName("void_reason");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vehicle_passes");
+
+                    b.HasIndex("BusinessDate")
+                        .HasDatabaseName("ix_vehicle_passes_business_date");
+
+                    b.HasIndex("OfficerId")
+                        .HasDatabaseName("ix_vehicle_passes_officer_id");
+
+                    b.HasIndex("VehicleTypeId")
+                        .HasDatabaseName("ix_vehicle_passes_vehicle_type_id");
+
+                    b.HasIndex("VehicleId", "BusinessDate")
+                        .HasDatabaseName("ix_vehicle_passes_vehicle_id_business_date");
+
+                    b.ToTable("vehicle_passes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_vehicle_passes_fee", "fee >= 0");
+
+                            t.HasCheckConstraint("ck_vehicle_passes_shift", "shift IN (1, 2)");
+                        });
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehicleType", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer")
+                        .HasColumnName("sort_order");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vehicle_types");
+
+                    b.ToTable("vehicle_types", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000001"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Bus (intrastate)",
+                            SortOrder = 1
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000002"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Bus (interstate)",
+                            SortOrder = 2
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000003"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Car",
+                            SortOrder = 3
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000004"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Goods vehicle",
+                            SortOrder = 4
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000005"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Tempo",
+                            SortOrder = 5
                         });
                 });
 
@@ -599,6 +1012,72 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasConstraintName("fk_refresh_tokens_users_user_id");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.Vehicle", b =>
+                {
+                    b.HasOne("RmcBusStand.Api.Data.Entities.VehicleType", "VehicleType")
+                        .WithMany()
+                        .HasForeignKey("VehicleTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicles_vehicle_types_vehicle_type_id");
+
+                    b.Navigation("VehicleType");
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehicleAlias", b =>
+                {
+                    b.HasOne("RmcBusStand.Api.Data.Entities.Vehicle", "Canonical")
+                        .WithMany()
+                        .HasForeignKey("CanonicalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicle_aliases_vehicles_canonical_id");
+
+                    b.Navigation("Canonical");
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehicleFee", b =>
+                {
+                    b.HasOne("RmcBusStand.Api.Data.Entities.VehicleType", "VehicleType")
+                        .WithMany()
+                        .HasForeignKey("VehicleTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicle_fees_vehicle_types_vehicle_type_id");
+
+                    b.Navigation("VehicleType");
+                });
+
+            modelBuilder.Entity("RmcBusStand.Api.Data.Entities.VehiclePass", b =>
+                {
+                    b.HasOne("RmcBusStand.Api.Data.Entities.Officer", "Officer")
+                        .WithMany()
+                        .HasForeignKey("OfficerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicle_passes_officers_officer_id");
+
+                    b.HasOne("RmcBusStand.Api.Data.Entities.Vehicle", "Vehicle")
+                        .WithMany()
+                        .HasForeignKey("VehicleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicle_passes_vehicles_vehicle_id");
+
+                    b.HasOne("RmcBusStand.Api.Data.Entities.VehicleType", "VehicleType")
+                        .WithMany()
+                        .HasForeignKey("VehicleTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vehicle_passes_vehicle_types_vehicle_type_id");
+
+                    b.Navigation("Officer");
+
+                    b.Navigation("Vehicle");
+
+                    b.Navigation("VehicleType");
                 });
 #pragma warning restore 612, 618
         }

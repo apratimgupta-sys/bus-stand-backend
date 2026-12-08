@@ -59,6 +59,8 @@ public sealed class EntryWriter
 
             var now = Now;
             var (businessDate, clockSuspect) = BusinessDate.Resolve(command.DeviceCreatedAt, now, _options.MinDeviceTime);
+            // The shift comes from the same instant the business date came from.
+            var shift = Shifts.ShiftOf(BusinessDate.ResolveInstant(command.DeviceCreatedAt, now, _options.MinDeviceTime));
             var entry = new Entry
             {
                 Id = command.Id,
@@ -70,6 +72,7 @@ public sealed class EntryWriter
                 Tickets = command.Tickets,
                 Amount = command.AmountPaise / 100m,
                 BusinessDate = businessDate,
+                Shift = shift,
                 DeviceCreatedAt = command.DeviceCreatedAt.ToUniversalTime(),
                 ServerReceivedAt = now,
                 DeviceId = command.DeviceId,
@@ -87,6 +90,7 @@ public sealed class EntryWriter
                 tickets = entry.Tickets,
                 amountPaise = command.AmountPaise,
                 businessDate = entry.BusinessDate,
+                shift = Shifts.Wire(entry.Shift),
                 deviceCreatedAt = entry.DeviceCreatedAt,
                 deviceId = entry.DeviceId,
                 clockSuspect = entry.ClockSuspect,
