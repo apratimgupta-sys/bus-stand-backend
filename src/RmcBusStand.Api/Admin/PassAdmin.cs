@@ -39,7 +39,8 @@ public sealed class PassAdmin
                 return WriteResult.Rejected("VALIDATION");
             if (request.VehicleTypeId is { } typeId && !await _db.VehicleTypes.AnyAsync(t => t.Id == typeId, ct))
                 return WriteResult.Rejected("VALIDATION");
-            if (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > Limits.Reason)
+            var reason = request.Reason?.Trim();
+            if (string.IsNullOrEmpty(reason) || reason.Length > Limits.Reason)
                 return WriteResult.Rejected("VALIDATION");
 
             Guid? vehicleId = null;
@@ -47,7 +48,7 @@ public sealed class PassAdmin
             {
                 var regNo = request.RegNo.Trim();
                 var regKey = Keys.RegKey(regNo);
-                var existing = await _db.Vehicles.AsNoTracking().SingleOrDefaultAsync(v => v.RegKey == regKey, ct);
+                var existing = await _db.Vehicles.SingleOrDefaultAsync(v => v.RegKey == regKey, ct);
                 if (existing is null)
                 {
                     // An unknown registration becomes a vehicle of the pass's (new) type, as when the counter adds one.
@@ -59,14 +60,22 @@ public sealed class PassAdmin
                     };
                     _db.Vehicles.Add(vehicle);
                     _audit.Add("Vehicle", vehicle.Id, "Create", null,
-                        new { regNo, vehicleTypeId = vehicle.VehicleTypeId, createdForPassId = pass.Id }, AdminActor, request.Reason.Trim());
+                        new { regNo, vehicleTypeId = vehicle.VehicleTypeId, createdForPassId = pass.Id }, AdminActor, reason);
                     await _db.SaveChangesAsync(ct); // the writer reads the vehicle back
                     existing = vehicle;
+                }
+                else if (!existing.IsActive)
+                {
+                    // As the sync merge does: a vehicle that reappears is active again.
+                    existing.IsActive = true;
+                    existing.UpdatedAt = _clock.UtcNow.ToUniversalTime();
+                    _audit.Add("Vehicle", existing.Id, "MasterUpdate", new { isActive = false }, new { isActive = true }, AdminActor, reason);
+                    await _db.SaveChangesAsync(ct);
                 }
                 if (existing.Id != pass.VehicleId)
                     vehicleId = existing.Id;
             }
-            return await _passes.UpdateAsync(id, new PassChange(vehicleId, request.VehicleTypeId, request.FeePaise), AdminActor, request.Reason, ct);
+            return await _passes.UpdateAsync(id, new PassChange(vehicleId, request.VehicleTypeId, request.FeePaise), AdminActor, reason, ct);
         }, ct);
 
     public Task<Outcome<PassDto>> VoidAsync(Guid id, VoidPassRequest request, CancellationToken ct) =>

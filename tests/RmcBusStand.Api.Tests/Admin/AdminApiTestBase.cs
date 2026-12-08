@@ -27,6 +27,8 @@ public abstract class AdminApiTestBase : IDisposable
         Postgres = postgres;
         Factory = new ApiFactory(postgres.ConnectionString);
         Client = Factory.CreateClient();
+        // Test days are in 2050+; deposits for future dates are refused, so "today" is later.
+        Factory.Clock.UtcNow = new DateTimeOffset(2060, 1, 1, 10, 0, 0, TimeSpan.Zero);
     }
 
     public void Dispose()
@@ -59,14 +61,14 @@ public abstract class AdminApiTestBase : IDisposable
         return officer.Id;
     }
 
-    protected async Task<(Guid Id, string RegNo)> SeedVehicleAsync(Guid? typeId = null, string? regNo = null)
+    protected async Task<(Guid Id, string RegNo)> SeedVehicleAsync(Guid? typeId = null, string? regNo = null, bool active = true)
     {
         var reg = regNo ?? $"JH01V{Suffix()}";
         var now = Factory.Clock.UtcNow;
         var vehicle = new Vehicle
         {
             Id = Guid.CreateVersion7(), RegNo = reg, RegKey = Keys.RegKey(reg), VehicleTypeId = typeId ?? VehicleSeed.Car,
-            IsActive = true, CreatedAt = now, UpdatedAt = now,
+            IsActive = active, CreatedAt = now, UpdatedAt = now,
         };
         await using var db = Postgres.CreateDbContext();
         db.Vehicles.Add(vehicle);

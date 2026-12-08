@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -39,7 +40,12 @@ public sealed class DepositService
             || !ValidAmount(request.AmountPaise)
             || !ValidNote(request.Note))
             return Outcome<DepositDto>.Fail("VALIDATION");
+        // No delete exists, so a typo date would hold its slot forever: refuse dates after today (IST).
+        if (date > BusinessDate.FromUtc(_clock.UtcNow))
+            return Outcome<DepositDto>.Fail("VALIDATION");
 
+        // One snapshot for the expected-cash sums and the insert, so a record syncing in between cannot be missed.
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if (await _db.ShiftDeposits.AnyAsync(d => d.BusinessDate == date && d.Shift == shift, ct))
             return Outcome<DepositDto>.Fail("CONFLICT");
 
@@ -69,6 +75,7 @@ public sealed class DepositService
         try
         {
             await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {

@@ -177,6 +177,41 @@ public class AdminPassesTests : AdminApiTestBase
     }
 
     [Fact]
+    public async Task Edit_with_unknown_regNo_whose_write_is_rejected_leaves_no_vehicle_behind()
+    {
+        var officer = await SeedOfficerAsync();
+        var car = await SeedVehicleAsync(VehicleSeed.Car);
+        var id = await SeedPassAsync(car.Id, officer, NewDay(), 5_000);
+        var reg = $"JH09R{Suffix()}";
+
+        var response = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{id}", new { regNo = reg, feePaise = 0, reason = "r" });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (response.StatusCode, await CodeAsync(response)));
+        await using var db = Postgres.CreateDbContext();
+        Assert.False(await db.Vehicles.AnyAsync(v => v.RegKey == Keys.RegKey(reg)));
+        Assert.Equal(car.Id, (await db.VehiclePasses.AsNoTracking().SingleAsync(p => p.Id == id)).VehicleId);
+        Assert.Empty(await AuditRowsAsync(id));
+    }
+
+    [Fact]
+    public async Task Edit_regNo_of_an_inactive_vehicle_reactivates_it_and_audits()
+    {
+        var officer = await SeedOfficerAsync();
+        var car = await SeedVehicleAsync(VehicleSeed.Car);
+        var dormant = await SeedVehicleAsync(VehicleSeed.Car, active: false);
+        var id = await SeedPassAsync(car.Id, officer, NewDay(), 5_000);
+
+        var response = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{id}", new { regNo = dormant.RegNo, reason = "  Wrong vehicle  " });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(dormant.Id, (await BodyAsync(response)).GetProperty("vehicleId").GetGuid());
+        await using var db = Postgres.CreateDbContext();
+        Assert.True((await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == dormant.Id)).IsActive);
+        Assert.Single(await AuditRowsAsync(dormant.Id), a => a.Action == "MasterUpdate");
+        Assert.Equal("Wrong vehicle", (await AuditRowsAsync(id)).Single().Reason);
+    }
+
+    [Fact]
     public async Task Edit_with_invalid_regNo_or_unknown_type_returns_400_and_creates_nothing()
     {
         var day = NewDay();

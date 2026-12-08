@@ -202,6 +202,21 @@ public class ShiftSummaryTests : AdminApiTestBase
             (await AdminSendAsync(HttpMethod.Post, "/api/admin/deposits", new { date = day, shift = "morning", amountPaise = 0 })).StatusCode);
     }
 
+    [Fact]
+    public async Task Deposit_for_a_date_after_today_ist_is_refused_but_today_is_allowed()
+    {
+        // 2060-01-01 10:00 UTC is 15:30 IST on 2060-01-01; at 20:00 UTC it is already 2060-01-02 in IST.
+        Factory.Clock.UtcNow = new DateTimeOffset(2060, 1, 1, 20, 0, 0, TimeSpan.Zero);
+
+        var tomorrow = await AdminSendAsync(HttpMethod.Post, "/api/admin/deposits", new { date = "2060-01-03", shift = "morning", amountPaise = 100 });
+        var today = await AdminSendAsync(HttpMethod.Post, "/api/admin/deposits", new { date = "2060-01-02", shift = "morning", amountPaise = 100 });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "VALIDATION"), (tomorrow.StatusCode, await CodeAsync(tomorrow)));
+        Assert.Equal(HttpStatusCode.Created, today.StatusCode);
+        await using var db = Postgres.CreateDbContext();
+        Assert.False(await db.ShiftDeposits.AnyAsync(d => d.BusinessDate == new DateOnly(2060, 1, 3)));
+    }
+
     private const long FeeMax = 10_000_000_000;
 
     // ---- PUT /api/admin/deposits/{id} ----

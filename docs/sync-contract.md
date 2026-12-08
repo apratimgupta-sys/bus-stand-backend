@@ -403,7 +403,7 @@ non-voided passes.
 updated `PassDto`. Works on any day. `reason` is required (≤ 500). Unset fields do not change. `updatedAt`, when
 sent, must equal the pass's current `updatedAt` (microsecond precision) or the call is `409 CONFLICT` and nothing
 changes; use the `updatedAt` of the last response for the next edit. `regNo` is looked up by registration key
-(spaces/case/punctuation ignored, ≤ 20 chars): an existing vehicle is used, an unknown registration creates a
+(spaces/case/punctuation ignored, ≤ 20 chars): an existing vehicle is used (an inactive one is reactivated, as in the sync merge), an unknown registration creates a
 vehicle (of `vehicleTypeId`, else the pass's type; audited as `Vehicle`/`Create`). Moving a pass to another
 vehicle without sending `vehicleTypeId` moves the type snapshot to that vehicle's type and keeps the fee (§7.1), so
 `feeDiffers` is recomputed and often becomes `true`. A voided pass cannot be edited (`VALIDATION`). A request that
@@ -439,7 +439,7 @@ fees of the shift), computed live. `differencePaise` = deposit − current expec
 `changedSinceDepositPaise` = current expected − `expectedAtRecordingPaise`; both `null` without a deposit.
 
 **`POST /api/admin/deposits`** — `{ "date", "shift", "amountPaise", "note"? }` → 201 with the deposit object above.
-`amountPaise` 0 … 10 000 000 000, `note` ≤ 500. One per (date, shift): a second is `409 CONFLICT`. Stores
+`amountPaise` 0 … 10 000 000 000, `note` ≤ 500. `date` may not be after today's IST business date (`VALIDATION`; deposits cannot be deleted). One per (date, shift): a second is `409 CONFLICT`. Stores
 `expectedAtRecordingPaise` = the expected cash at that moment; audit `ShiftDeposit`/`Create`.
 
 **`PUT /api/admin/deposits/{id}`** — `{ "amountPaise", "note"?, "reason" }` → 200 with the deposit. Replaces amount
