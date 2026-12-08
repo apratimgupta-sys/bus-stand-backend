@@ -122,7 +122,8 @@ public class AppDbContext : DbContext
             b.Property(x => x.Id).ValueGeneratedNever();
             b.Property(x => x.BusTypeSnapshot).HasConversion<short>();
             b.Property(x => x.Amount).HasPrecision(12, 2);
-            b.Property(x => x.Shift).HasConversion<short>();
+            // DEFAULT 1 (Morning) only covers inserts by an older API during a deploy; EF always writes the value.
+            b.Property(x => x.Shift).HasConversion<short>().HasDefaultValue(Shift.Morning).ValueGeneratedNever();
             b.Property(x => x.ClockSuspect).HasDefaultValue(false).ValueGeneratedNever();
             b.Property(x => x.IsVoided).HasDefaultValue(false).ValueGeneratedNever();
 

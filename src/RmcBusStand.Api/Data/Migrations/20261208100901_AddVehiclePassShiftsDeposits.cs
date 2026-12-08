@@ -20,17 +20,26 @@ namespace RmcBusStand.Api.Data.Migrations
                 nullable: false,
                 defaultValue: (short)1);
 
-            // Backfill: Morning (1) when the IST time of day is before 13:00, else Evening (2).
-            // Same rule as business date: the server receive time for clock_suspect rows, else the device time.
+            // Backfill: Morning (1) when the IST time of day is before 13:00, else Evening (2), taken from
+            // the same instant the business date came from (BusinessDate.ResolveInstant): the server
+            // receive time when the device clock was ahead by more than 5 minutes or reset (its IST date
+            // is not the business date), otherwise the device time. A clock_suspect row that was only
+            // more than 72 hours late kept its device date, so it keeps the device time here too.
             migrationBuilder.Sql(@"
                 UPDATE entries
                 SET shift = CASE
-                    WHEN (((CASE WHEN clock_suspect THEN server_received_at ELSE device_created_at END)
+                    WHEN (((CASE
+                              WHEN clock_suspect AND (
+                                   device_created_at - server_received_at > interval '5 minutes'
+                                   OR ((device_created_at AT TIME ZONE 'UTC') + interval '5 hours 30 minutes')::date <> business_date)
+                              THEN server_received_at
+                              ELSE device_created_at END)
                            AT TIME ZONE 'UTC') + interval '5 hours 30 minutes')::time < time '13:00'
                     THEN 1 ELSE 2 END;");
 
-            // The default only made the column addable to existing rows; the writer always sets it.
-            migrationBuilder.Sql("ALTER TABLE entries ALTER COLUMN shift DROP DEFAULT;");
+            // The DEFAULT 1 stays: during a deploy the old API (which does not know the column) may still
+            // insert entries after this migration has run; without a default those inserts would fail
+            // (not-null) and come back to the phones as rejected. The current writer always sets it.
 
             migrationBuilder.CreateTable(
                 name: "shift_deposits",

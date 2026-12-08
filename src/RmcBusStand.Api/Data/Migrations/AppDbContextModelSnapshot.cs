@@ -300,6 +300,7 @@ namespace RmcBusStand.Api.Data.Migrations
 
                     b.Property<short>("Shift")
                         .HasColumnType("smallint")
+                        .HasDefaultValue((short)1)
                         .HasColumnName("shift");
 
                     b.Property<int>("Tickets")

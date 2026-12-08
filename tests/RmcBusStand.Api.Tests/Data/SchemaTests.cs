@@ -267,19 +267,30 @@ public class SchemaTests
                 await c.OpenAsync();
                 await Exec(c, $"INSERT INTO buses (id, reg_no, reg_key, bus_type, is_active, created_device_id, created_at, updated_at) VALUES ('{busId}', 'JH01X', 'JH01X', 1, true, 'd', now(), now())");
                 await Exec(c, $"INSERT INTO officers (id, name, name_key, is_active, created_device_id, created_at, updated_at) VALUES ('{officerId}', 'O', 'o', true, 'd', now(), now())");
-                async Task Insert(string label, string deviceUtc, string serverUtc, bool suspect) =>
+                async Task Insert(string label, string deviceUtc, string serverUtc, bool suspect, string businessDate = "2026-12-03") =>
                     await Exec(c, $@"INSERT INTO entries (id, bus_id, officer_id, reg_no_snapshot, bus_type_snapshot, officer_name_snapshot, tickets, amount, business_date, device_created_at, server_received_at, device_id, clock_suspect, is_voided, updated_at)
-                        VALUES ('{Guid.NewGuid()}', '{busId}', '{officerId}', '{label}', 1, 'O', 1, 10, '2026-12-03', '{deviceUtc}', '{serverUtc}', '{label}', {suspect}, false, now())");
+                        VALUES ('{Guid.NewGuid()}', '{busId}', '{officerId}', '{label}', 1, 'O', 1, 10, '{businessDate}', '{deviceUtc}', '{serverUtc}', '{label}', {suspect}, false, now())");
                 // device 07:29:59Z = 12:59:59 IST -> morning; 07:30:00Z -> evening
                 await Insert("trusted-morning", "2026-12-03 07:29:59+00", "2026-12-03 09:00:00+00", false);
                 await Insert("trusted-evening", "2026-12-03 07:30:00+00", "2026-12-03 07:00:00+00", false);
-                // suspect: device says evening but server time (21:30Z = 03:00 IST) is morning
+                // suspect, device clock ahead: device says evening but server time (21:30Z = 03:00 IST) is morning
                 await Insert("suspect-uses-server-morning", "2026-12-03 10:00:00+00", "2026-12-02 21:30:00+00", true);
-                // suspect: device says morning but server time is 18:00Z = 23:30 IST -> evening
-                await Insert("suspect-uses-server-evening", "2026-12-03 03:00:00+00", "2026-12-03 18:00:00+00", true);
+                // suspect, reset clock (device date is not the business date): server time 18:00Z = 23:30 IST -> evening
+                await Insert("suspect-uses-server-evening", "2025-06-01 03:00:00+00", "2026-12-03 18:00:00+00", true);
+                // suspect only for being >72h late: the device date was kept, so the device time decides.
+                // device 04:30Z = 10:00 IST on 29 Nov (morning); server 09:30Z = 15:00 IST on 3 Dec (evening)
+                await Insert("late-uses-device-morning", "2026-11-29 04:30:00+00", "2026-12-03 09:30:00+00", true, "2026-11-29");
             }
 
             await migrator.MigrateAsync();
+
+            // The old API (which does not know the column) may still insert during a deploy: the default covers it.
+            await using (var old = new NpgsqlConnection(cs))
+            {
+                await old.OpenAsync();
+                await Exec(old, $@"INSERT INTO entries (id, bus_id, officer_id, reg_no_snapshot, bus_type_snapshot, officer_name_snapshot, tickets, amount, business_date, device_created_at, server_received_at, device_id, clock_suspect, is_voided, updated_at)
+                    VALUES ('{Guid.NewGuid()}', '{busId}', '{officerId}', 'old-api-insert', 1, 'O', 1, 10, '2026-12-03', '2026-12-03 10:00:00+00', '2026-12-03 10:00:00+00', 'd', false, false, now())");
+            }
 
             await using var c2 = new NpgsqlConnection(cs);
             await c2.OpenAsync();
@@ -292,6 +303,8 @@ public class SchemaTests
             Assert.Equal(2, got["trusted-evening"]);
             Assert.Equal(1, got["suspect-uses-server-morning"]);
             Assert.Equal(2, got["suspect-uses-server-evening"]);
+            Assert.Equal(1, got["late-uses-device-morning"]);
+            Assert.Equal(1, got["old-api-insert"]);
         }
         finally
         {
