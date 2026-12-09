@@ -92,8 +92,8 @@ public sealed partial class PushProcessor
                 // v2: after every v1 item, so the v1 results keep their positions. Vehicles come
                 // before passes, so a pass on a vehicle merged in this push resolves to the canonical one.
                 foreach (var v in request.Vehicles ?? [])
-                    results.Add(await RunItemAsync(new PushItem(v.Id, "vehicle", "create", v), deviceId,
-                        () => _masters.CreateVehicleAsync(v.Id, v.RegNo, v.VehicleTypeId, v.CreatedAt, masterActor, ct), ct));
+                    results.Add(await RunItemAsync(new PushItem(v.Id, "vehicle", VehicleOpName(v.Op), v), deviceId,
+                        () => ApplyVehicleAsync(v, deviceId, masterActor, ct), ct));
                 foreach (var p in request.Passes ?? [])
                 {
                     var result = await RunItemAsync(new PushItem(p.Id, "pass", OpName(p.Op), p), deviceId,
@@ -214,6 +214,22 @@ public sealed partial class PushProcessor
 
     [GeneratedRegex(@"(?<!\\)((?:\\\\)*)\\u0000")]
     private static partial Regex EscapedNul();
+
+    private static string VehicleOpName(string? op) => op is null or "create" ? "create" : op == "setType" ? "setType" : "invalid";
+
+    private async Task<ItemResult> ApplyVehicleAsync(PushVehicle v, string deviceId, Actor masterActor, CancellationToken ct)
+    {
+        switch (v.Op)
+        {
+            case null or "create":
+                return await _masters.CreateVehicleAsync(v.Id, v.RegNo, v.VehicleTypeId, v.CreatedAt, masterActor, ct);
+            case "setType":
+                var actor = new Actor(Role.Officer, deviceId, await OnDutyOfficerNameAsync(v.OfficerId, ct));
+                return await _masters.SetVehicleTypeAsync(v.Id, v.VehicleTypeId, actor, ct);
+            default:
+                return ItemResult.Rejected(v.Id, Validation);
+        }
+    }
 
     private static string OpName(string? op) => op is "create" or "update" or "void" ? op : "invalid";
 

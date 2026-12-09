@@ -267,6 +267,21 @@ The 500-item cap counts all five arrays together; more than 500, or a `null` ite
 400 `VALIDATION` and nothing is stored. The whole push is still one transaction: on 503 `RETRY`
 nothing from any array is stored.
 
+**Vehicle ops.** Each `vehicles[]` item has an optional `op`: `create` (the default when `op` is
+missing, so v2 devices that never send it are unchanged) or `setType`. Any other `op` is rejected
+`VALIDATION`.
+
+**Vehicle setType** (the counter relists a vehicle's type):
+`{ "op": "setType", "id": "uuid", "vehicleTypeId": "uuid", "officerId": "uuid" }` (`officerId` is the
+officer on duty, optional, for the audit only). `id` may be a merged alias id; it resolves to the
+canonical vehicle. `vehicleTypeId` must be a known type, active or deactivated. There is no `opId` and
+no applied-ops row: the op is idempotent by nature. Setting the type the vehicle already has is
+`accepted` and changes and audits nothing; otherwise the type changes and one `Vehicle` /
+`CounterUpdate` audit row records the old and new `vehicleTypeId` and the officer. The last write
+wins against admin edits (both are audited). Stored passes are never changed. Results: `accepted`;
+`rejected` `VALIDATION` for an unknown vehicle id, a missing or unknown `vehicleTypeId`, or an empty
+`id`.
+
 **Vehicle create:** `id` (required), `regNo` (required; at most 20 characters after trimming; at
 least one letter or digit), `vehicleTypeId` (required; must be a known vehicle type, active or
 deactivated), `createdAt`. Vehicles match by registration key exactly like buses (`regKey` in

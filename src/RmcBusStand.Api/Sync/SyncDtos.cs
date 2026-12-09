@@ -38,8 +38,14 @@ public sealed record PushEntry(
     string? VoidReason,
     Guid? OpId = null);
 
-/// <summary>A device-made vehicle (v2). Matched to existing vehicles by registration key, like buses.</summary>
-public sealed record PushVehicle(Guid Id, string? RegNo, Guid? VehicleTypeId, DateTimeOffset? CreatedAt);
+/// <summary>
+/// A vehicle op (v2). <c>Op</c> is <c>create</c> (also when missing) or <c>setType</c>. Create: matched
+/// to existing vehicles by registration key, like buses. SetType: the counter relists the vehicle
+/// (<c>Id</c>, which may be a merged alias) under <c>VehicleTypeId</c>; <c>OfficerId</c> is the officer
+/// on duty (audit only). SetType is idempotent and has no op id.
+/// </summary>
+public sealed record PushVehicle(
+    Guid Id, string? RegNo, Guid? VehicleTypeId, DateTimeOffset? CreatedAt, string? Op = null, Guid? OfficerId = null);
 
 /// <summary>
 /// A vehicle pass op (v2): <c>create</c>, <c>update</c> or <c>void</c>, with the same rules as

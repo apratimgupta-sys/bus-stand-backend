@@ -174,6 +174,30 @@ public sealed class MasterWriter
         return ItemResult.Accepted(id);
     }
 
+    /// <summary>
+    /// The counter relists a vehicle under another type (v2 <c>setType</c>). The id may be a merged
+    /// alias. Naturally idempotent: the same type again is accepted and writes nothing; otherwise the
+    /// last write wins and is audited. The type must exist (active or deactivated).
+    /// </summary>
+    public async Task<ItemResult> SetVehicleTypeAsync(Guid id, Guid? vehicleTypeId, Actor actor, CancellationToken ct)
+    {
+        if (id == Guid.Empty || vehicleTypeId is not { } typeId || !await _db.VehicleTypes.AnyAsync(t => t.Id == typeId, ct))
+            return ItemResult.Rejected(id, Validation);
+        if (await ResolveVehicleIdAsync(id, ct) is not { } canonicalId)
+            return ItemResult.Rejected(id, Validation);
+
+        var vehicle = await _db.Vehicles.SingleAsync(v => v.Id == canonicalId, ct);
+        if (vehicle.VehicleTypeId == typeId)
+            return ItemResult.Accepted(id);
+
+        var oldTypeId = vehicle.VehicleTypeId;
+        vehicle.VehicleTypeId = typeId;
+        vehicle.UpdatedAt = Now;
+        _audit.Add("Vehicle", canonicalId, "CounterUpdate", new { vehicleTypeId = oldTypeId }, new { vehicleTypeId = typeId }, actor, null);
+        await _db.SaveChangesAsync(ct);
+        return ItemResult.Accepted(id);
+    }
+
     /// <summary>The canonical vehicle id for a vehicle id or a merged alias id; null when unknown.</summary>
     public async Task<Guid?> ResolveVehicleIdAsync(Guid id, CancellationToken ct) =>
         await _db.Vehicles.AnyAsync(v => v.Id == id, ct) ? id : await VehicleAliasTargetAsync(id, ct);

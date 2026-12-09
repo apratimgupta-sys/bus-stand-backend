@@ -183,6 +183,103 @@ public class PushV2Tests : IDisposable
 
     // ---- passes: create ----
 
+    // ---- vehicles: setType ----
+
+    private object SetType(Guid id, Guid? vehicleTypeId, Guid? officerId = null) =>
+        new { op = "setType", id, vehicleTypeId, officerId };
+
+    [Fact]
+    public async Task SetType_changes_the_type_and_audits_old_new_and_officer_and_a_repeat_adds_nothing()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (tempo, _) = await NewTypeAsync(80m);
+        var (officerId, vehicleId) = (NewId(), NewId());
+        var officerName = $"Relist Officer {Suffix()}";
+        await PushAsync(Payload(officers: [Officer(officerId, officerName)], vehicles: [Vehicle(vehicleId, $"JH12ST{Suffix()}", car)]));
+
+        Assert.Equal([new Result(vehicleId, "accepted", null, null)],
+            await PushAsync(Payload(vehicles: [SetType(vehicleId, tempo, officerId)])));
+
+        await using var db = _postgres.CreateDbContext();
+        Assert.Equal(tempo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == vehicleId)).VehicleTypeId);
+        var audit = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.Entity == "Vehicle" && a.EntityId == vehicleId && a.Action == "CounterUpdate");
+        Assert.Equal((officerName, "device-1"), (audit.OfficerName, audit.DeviceId));
+        using var oldValues = JsonDocument.Parse(audit.OldValues!);
+        using var newValues = JsonDocument.Parse(audit.NewValues!);
+        Assert.Equal(car, oldValues.RootElement.GetProperty("vehicleTypeId").GetGuid());
+        Assert.Equal(tempo, newValues.RootElement.GetProperty("vehicleTypeId").GetGuid());
+
+        // Repeating the same op is accepted and writes no second audit row.
+        Assert.Equal([new Result(vehicleId, "accepted", null, null)],
+            await PushAsync(Payload(vehicles: [SetType(vehicleId, tempo, officerId)])));
+        Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.EntityId == vehicleId && a.Action == "CounterUpdate"));
+    }
+
+    [Fact]
+    public async Task SetType_on_an_alias_id_changes_the_canonical_vehicle()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (tempo, _) = await NewTypeAsync(80m);
+        var suffix = Suffix();
+        var (canonical, alias) = (NewId(), NewId());
+        await PushAsync(Payload(vehicles: [Vehicle(canonical, $"JH13AL{suffix}", car)]));
+        await PushAsync(Payload(vehicles: [Vehicle(alias, $"jh 13 al {suffix.ToLowerInvariant()}", car)], deviceId: "device-2"));
+
+        Assert.Equal([new Result(alias, "accepted", null, null)], await PushAsync(Payload(vehicles: [SetType(alias, tempo)])));
+
+        await using var db = _postgres.CreateDbContext();
+        Assert.Equal(tempo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == canonical)).VehicleTypeId);
+        Assert.True(await db.AuditLogs.AnyAsync(a => a.EntityId == canonical && a.Action == "CounterUpdate"));
+    }
+
+    [Fact]
+    public async Task SetType_rejects_an_unknown_type_an_unknown_vehicle_and_an_unknown_op_with_VALIDATION()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (vehicleId, unknownVehicle, badOp) = (NewId(), NewId(), NewId());
+        await PushAsync(Payload(vehicles: [Vehicle(vehicleId, $"JH14SV{Suffix()}", car)]));
+
+        var results = await PushAsync(Payload(vehicles:
+        [
+            SetType(vehicleId, NewId()),
+            SetType(vehicleId, null),
+            SetType(unknownVehicle, car),
+            new { op = "rename", id = badOp, vehicleTypeId = car },
+        ]));
+
+        Assert.Equal(
+            [new Result(vehicleId, "rejected", null, "VALIDATION"), new Result(vehicleId, "rejected", null, "VALIDATION"),
+                new Result(unknownVehicle, "rejected", null, "VALIDATION"), new Result(badOp, "rejected", null, "VALIDATION")],
+            results);
+        await using var db = _postgres.CreateDbContext();
+        Assert.Equal(car, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == vehicleId)).VehicleTypeId);
+        Assert.False(await db.AuditLogs.AnyAsync(a => a.EntityId == vehicleId && a.Action == "CounterUpdate"));
+    }
+
+    [Fact]
+    public async Task Vehicle_with_an_explicit_create_op_or_no_op_creates_the_vehicle()
+    {
+        var (type, _) = await NewTypeAsync(50m);
+        var (explicitId, implicitId) = (NewId(), NewId());
+        var results = await PushAsync(Payload(vehicles:
+        [
+            new { op = "create", id = explicitId, regNo = $"JH15EX{Suffix()}", vehicleTypeId = type },
+            Vehicle(implicitId, $"JH15IM{Suffix()}", type),
+        ]));
+        Assert.Equal(["accepted", "accepted"], results.Select(r => r.Status));
+        await using var db = _postgres.CreateDbContext();
+        Assert.True(await db.Vehicles.AnyAsync(v => v.Id == explicitId));
+        Assert.True(await db.Vehicles.AnyAsync(v => v.Id == implicitId));
+    }
+
+    [Fact]
+    public async Task V1_push_without_vehicles_is_unchanged()
+    {
+        var id = NewId();
+        var results = await PushAsync(new { deviceId = "device-1", officers = new object[] { Officer(id, $"V1 Officer {Suffix()}") }, buses = new object[0], entries = new object[0] });
+        Assert.Equal([new Result(id, "accepted", null, null)], results);
+    }
+
     [Fact]
     public async Task New_pass_snapshots_vehicle_type_and_officer_and_stores_the_device_fee()
     {
