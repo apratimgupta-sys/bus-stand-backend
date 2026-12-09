@@ -34,6 +34,18 @@ internal static class Vectors
             })
             .ToList();
 
+    /// <summary>regSpellings: input, canonical, format (null when not recognised), every spelling in order.</summary>
+    public static IEnumerable<object?[]> Spellings() =>
+        Doc.Value.RootElement.GetProperty("regSpellings").EnumerateArray()
+            .Select(e => new object?[]
+            {
+                e.GetProperty("input").GetString()!,
+                e.GetProperty("canonical").GetString()!,
+                e.GetProperty("format").ValueKind == JsonValueKind.Null ? null : e.GetProperty("format").GetString(),
+                e.GetProperty("spellings").EnumerateArray().Select(s => s.GetString()!).ToArray(),
+            })
+            .ToList();
+
     /// <summary>The device-time floor the resolve vectors assume (resolveConfig.minDeviceTime).</summary>
     public static string MinDeviceTime() =>
         Doc.Value.RootElement.GetProperty("resolveConfig").GetProperty("minDeviceTime").GetString()!;
