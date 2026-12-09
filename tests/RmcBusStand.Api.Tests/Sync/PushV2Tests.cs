@@ -233,6 +233,87 @@ public class PushV2Tests : IDisposable
     }
 
     [Fact]
+    public async Task Create_then_setType_in_one_push_both_apply_also_through_a_merge()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (tempo, _) = await NewTypeAsync(80m);
+        var suffix = Suffix();
+        var (fresh, existing, alias) = (NewId(), NewId(), NewId());
+        await PushAsync(Payload(vehicles: [Vehicle(existing, $"JH16EX{suffix}", car)]));
+
+        // The counter added two vehicles offline and relisted both; the creates precede the setTypes in one push.
+        var results = await PushAsync(Payload(vehicles:
+        [
+            Vehicle(fresh, $"JH16FR{suffix}", car),
+            Vehicle(alias, $"jh 16 ex {suffix.ToLowerInvariant()}", car),
+            SetType(fresh, tempo),
+            SetType(alias, tempo),
+        ], deviceId: "device-2"));
+
+        Assert.Equal(
+            [new Result(fresh, "accepted", null, null), new Result(alias, "merged", existing, null),
+                new Result(fresh, "accepted", null, null), new Result(alias, "accepted", null, null)],
+            results);
+        await using var db = _postgres.CreateDbContext();
+        Assert.Equal(tempo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == fresh)).VehicleTypeId);
+        Assert.Equal(tempo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == existing)).VehicleTypeId);
+        Assert.True(await db.AuditLogs.AnyAsync(a => a.EntityId == existing && a.Action == "CounterUpdate"));
+    }
+
+    // ---- vehicles: registration spellings (JH01AB123 = JH01AB0123) ----
+
+    [Fact]
+    public async Task Padded_create_merges_into_a_legacy_unpadded_vehicle_and_the_reverse_too()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (tempo, _) = await NewTypeAsync(80m);
+        var (unpadded, padded) = PlatePair();
+        var (legacy, device) = (NewId(), NewId());
+        // A row saved before the format check keeps its typed (unpadded) spelling.
+        await PushAsync(Payload(vehicles: [Vehicle(legacy, unpadded, car)]));
+
+        Assert.Equal([new Result(device, "merged", legacy, null)],
+            await PushAsync(Payload(vehicles: [Vehicle(device, padded, tempo)], deviceId: "device-2")));
+
+        // The reverse: a canonical row exists and a stale client sends the unpadded spelling.
+        var (unpadded2, padded2) = PlatePair();
+        var (canonical, stale) = (NewId(), NewId());
+        await PushAsync(Payload(vehicles: [Vehicle(canonical, padded2, car)]));
+        Assert.Equal([new Result(stale, "merged", canonical, null)],
+            await PushAsync(Payload(vehicles: [Vehicle(stale, $" {unpadded2.ToLowerInvariant()} ", car)], deviceId: "device-2")));
+
+        await using var db = _postgres.CreateDbContext();
+        var keys = new[] { unpadded, padded, unpadded2, padded2 };
+        var rows = await db.Vehicles.AsNoTracking().Where(v => keys.Contains(v.RegKey)).ToListAsync();
+        Assert.Equal([(legacy, unpadded, car), (canonical, padded2, car)],
+            rows.OrderBy(v => v.Id == canonical).Select(v => (v.Id, v.RegKey, v.VehicleTypeId)).ToList());
+        Assert.Equal(legacy, (await db.VehicleAliases.AsNoTracking().SingleAsync(a => a.AliasId == device)).CanonicalId);
+        Assert.Equal(canonical, (await db.VehicleAliases.AsNoTracking().SingleAsync(a => a.AliasId == stale)).CanonicalId);
+    }
+
+    [Fact]
+    public async Task Spelling_match_prefers_the_canonical_row_when_both_spellings_exist()
+    {
+        var (car, _) = await NewTypeAsync(50m);
+        var (unpadded, padded) = PlatePair();
+        var (legacy, canonical, device) = (NewId(), NewId(), NewId());
+        // A duplicate made before this rule: both spellings are rows. A new create goes to the canonical one.
+        await using (var db = _postgres.CreateDbContext())
+        {
+            foreach (var (id, reg) in new[] { (legacy, unpadded), (canonical, padded) })
+                db.Vehicles.Add(new Vehicle
+                {
+                    Id = id, RegNo = reg, RegKey = reg, VehicleTypeId = car, IsActive = true,
+                    CreatedAt = _factory.Clock.UtcNow, UpdatedAt = _factory.Clock.UtcNow,
+                });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal([new Result(device, "merged", canonical, null)],
+            await PushAsync(Payload(vehicles: [Vehicle(device, unpadded, car)])));
+    }
+
+    [Fact]
     public async Task SetType_rejects_an_unknown_type_an_unknown_vehicle_and_an_unknown_op_with_VALIDATION()
     {
         var (car, _) = await NewTypeAsync(50m);
@@ -931,6 +1012,14 @@ public class PushV2Tests : IDisposable
     private static Guid NewId() => Guid.CreateVersion7();
 
     private static string Suffix() => Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+
+    /// <summary>A random state-format plate whose serial 123 is padded: (JHddSSS123, JHddSSS0123).</summary>
+    private static (string Unpadded, string Padded) PlatePair()
+    {
+        var bytes = Guid.NewGuid().ToByteArray();
+        var prefix = $"JH{10 + bytes[0] % 90}{(char)('A' + bytes[1] % 26)}{(char)('A' + bytes[2] % 26)}{(char)('A' + bytes[3] % 26)}";
+        return ($"{prefix}123", $"{prefix}0123");
+    }
 
     /// <summary>A vehicle type of its own (so other tests' fee changes cannot move its fee), with a fee from 2000-01-01.</summary>
     private async Task<(Guid Id, string Name)> NewTypeAsync(decimal? fee, bool active = true)

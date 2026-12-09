@@ -177,6 +177,34 @@ public class AdminPassesTests : AdminApiTestBase
     }
 
     [Fact]
+    public async Task Edit_regNo_under_either_spelling_reuses_the_legacy_vehicle_and_creates_none()
+    {
+        var day = NewDay();
+        var officer = await SeedOfficerAsync();
+        var car = await SeedVehicleAsync(VehicleSeed.Car);
+        var (unpadded, padded) = PlatePair();
+        // Saved before the format check: the typed (unpadded) spelling.
+        var legacy = await SeedVehicleAsync(VehicleSeed.Tempo, regNo: unpadded);
+        var first = await SeedPassAsync(car.Id, officer, day, 5_000);
+        var second = await SeedPassAsync(car.Id, officer, day, 5_000);
+
+        // The admin form sends the canonical (padded) form; an admin may also type the plate as listed.
+        var viaPadded = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{first}", new { regNo = padded, reason = "Wrong vehicle" });
+        var viaTyped = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{second}",
+            new { regNo = unpadded.ToLowerInvariant().Insert(2, " "), reason = "Wrong vehicle" });
+
+        foreach (var response in new[] { viaPadded, viaTyped })
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await BodyAsync(response);
+            Assert.Equal((legacy.Id, unpadded, VehicleSeed.Tempo),
+                (body.GetProperty("vehicleId").GetGuid(), body.GetProperty("regNoSnapshot").GetString(), body.GetProperty("vehicleTypeId").GetGuid()));
+        }
+        await using var db = Postgres.CreateDbContext();
+        Assert.False(await db.Vehicles.AnyAsync(v => v.RegKey == padded));
+    }
+
+    [Fact]
     public async Task Edit_with_unknown_regNo_whose_write_is_rejected_leaves_no_vehicle_behind()
     {
         var officer = await SeedOfficerAsync();
@@ -422,6 +450,29 @@ public class AdminPassesTests : AdminApiTestBase
         Assert.Equal((HttpStatusCode.Conflict, "CONFLICT"), (response.StatusCode, await CodeAsync(response)));
         await using var db = Postgres.CreateDbContext();
         Assert.Equal(a.RegNo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == a.Id)).RegNo);
+    }
+
+    [Fact]
+    public async Task Vehicle_edit_to_another_spelling_of_an_existing_registration_returns_409_CONFLICT()
+    {
+        var (unpadded, padded) = PlatePair();
+        var (unpadded2, padded2) = PlatePair();
+        var legacy = await SeedVehicleAsync(regNo: unpadded);
+        var canonical = await SeedVehicleAsync(regNo: padded2);
+        var other = await SeedVehicleAsync();
+
+        var toPadded = await AdminSendAsync(HttpMethod.Put, $"/api/admin/vehicles/{other.Id}", new { regNo = padded });
+        var toUnpadded = await AdminSendAsync(HttpMethod.Put, $"/api/admin/vehicles/{other.Id}", new { regNo = unpadded2.Insert(4, " ") });
+        // A vehicle may take the other spelling of its own number (no other vehicle holds it).
+        var own = await AdminSendAsync(HttpMethod.Put, $"/api/admin/vehicles/{legacy.Id}", new { regNo = padded });
+
+        foreach (var r in new[] { toPadded, toUnpadded })
+            Assert.Equal((HttpStatusCode.Conflict, "CONFLICT"), (r.StatusCode, await CodeAsync(r)));
+        Assert.Equal(HttpStatusCode.OK, own.StatusCode);
+        await using var db = Postgres.CreateDbContext();
+        Assert.Equal(other.RegNo, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == other.Id)).RegNo);
+        Assert.Equal(padded2, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == canonical.Id)).RegKey);
+        Assert.Equal(padded, (await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == legacy.Id)).RegKey);
     }
 
     [Fact]

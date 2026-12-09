@@ -85,7 +85,10 @@ public sealed class MasterAdmin
         return await SaveAsync(bus, "Bus", id, oldValues, newValues, b => b.UpdatedAt = _clock.UtcNow.ToUniversalTime(), b => b.ToDto(), ct);
     }
 
-    /// <summary>Same rules as <see cref="UpdateBusAsync"/>: a registration change re-keys and must stay unique (CONFLICT); a type change must name an existing type.</summary>
+    /// <summary>
+    /// Same rules as <see cref="UpdateBusAsync"/>: a registration change re-keys and must stay unique (CONFLICT), here under
+    /// any spelling of the number (<see cref="VehicleLookup"/>); a type change must name an existing type.
+    /// </summary>
     public async Task<Outcome<VehicleDto>> UpdateVehicleAsync(Guid id, UpdateVehicleRequest request, CancellationToken ct)
     {
         var vehicle = await _db.Vehicles.SingleOrDefaultAsync(v => v.Id == id, ct);
@@ -103,7 +106,8 @@ public sealed class MasterAdmin
             var regKey = Keys.RegKey(regNo);
             if (regKey.Length == 0 || regNo.Length > Limits.RegNo)
                 return Outcome<VehicleDto>.Fail("VALIDATION");
-            if (await _db.Vehicles.AnyAsync(v => v.RegKey == regKey && v.Id != id, ct))
+            // Another vehicle under any spelling of the number is the same plate.
+            if (await _db.Vehicles.Where(v => v.Id != id).FindBySpellingAsync(regNo, ct) is not null)
                 return Outcome<VehicleDto>.Fail("CONFLICT");
             if (regNo != vehicle.RegNo)
             {

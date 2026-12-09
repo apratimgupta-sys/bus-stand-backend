@@ -124,7 +124,7 @@ public sealed class MasterWriter
     }
 
     /// <summary>
-    /// A device-made vehicle (v2), matched by registration key like buses. Its type must exist; a
+    /// A device-made vehicle (v2), matched by registration under any spelling (<see cref="VehicleLookup"/>). Its type must exist; a
     /// type deactivated meanwhile is accepted (the counter already charged passes for it).
     /// </summary>
     public async Task<ItemResult> CreateVehicleAsync(
@@ -141,7 +141,8 @@ public sealed class MasterWriter
             || vehicleTypeId is not { } typeId || !await _db.VehicleTypes.AnyAsync(t => t.Id == typeId, ct))
             return ItemResult.Rejected(id, Validation);
 
-        var existing = await _db.Vehicles.SingleOrDefaultAsync(v => v.RegKey == regKey, ct);
+        // Any spelling matches (JH01AB123 = JH01AB0123), the canonical one first; the new row keeps the key as sent.
+        var existing = await _db.Vehicles.FindBySpellingAsync(trimmed, ct);
         if (existing is not null)
         {
             // The vehicle that reached the server first keeps its type.

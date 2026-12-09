@@ -48,7 +48,8 @@ public sealed class PassAdmin
             {
                 var regNo = request.RegNo.Trim();
                 var regKey = Keys.RegKey(regNo);
-                var existing = await _db.Vehicles.SingleOrDefaultAsync(v => v.RegKey == regKey, ct);
+                // Any spelling of the number reuses that vehicle (a legacy JH01AB123 for JH01AB0123).
+                var existing = await _db.Vehicles.FindBySpellingAsync(regNo, ct);
                 if (existing is null)
                 {
                     // An unknown registration becomes a vehicle of the pass's (new) type, as when the counter adds one.

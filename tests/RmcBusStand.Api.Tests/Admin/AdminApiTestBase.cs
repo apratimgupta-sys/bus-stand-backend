@@ -39,6 +39,14 @@ public abstract class AdminApiTestBase : IDisposable
 
     protected static string Suffix() => Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
 
+    /// <summary>A random state-format plate whose serial 123 is padded: (BRddSSS123, BRddSSS0123).</summary>
+    protected static (string Unpadded, string Padded) PlatePair()
+    {
+        var bytes = Guid.NewGuid().ToByteArray();
+        var prefix = $"BR{10 + bytes[0] % 90}{(char)('A' + bytes[1] % 26)}{(char)('A' + bytes[2] % 26)}{(char)('A' + bytes[3] % 26)}";
+        return ($"{prefix}123", $"{prefix}0123");
+    }
+
     /// <summary>A business date no other test class uses (offset from the other classes' days).</summary>
     protected static DateOnly NewDay() => new DateOnly(2050, 1, 1).AddDays(Interlocked.Increment(ref _dayCounter) * 2);
 
