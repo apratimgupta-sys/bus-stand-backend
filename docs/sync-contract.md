@@ -284,14 +284,19 @@ wins against admin edits (both are audited). Stored passes are never changed. Re
 
 **Vehicle create:** `id` (required), `regNo` (required; at most 20 characters after trimming; at
 least one letter or digit), `vehicleTypeId` (required; must be a known vehicle type, active or
-deactivated), `createdAt`. Vehicles match by registration key exactly like buses (`regKey` in
-`shared/test-vectors.json`); the vehicle list is separate from the bus list.
+deactivated), `createdAt`. Vehicles match by registration key (`regKey` in `shared/test-vectors.json`)
+under **any spelling** of the number: the canonical (padded) spelling first, then the key as sent,
+then each padding of the serial (`regSpellings` in `shared/test-vectors.json`; the web's
+`core/regNo.ts` and the server's `Domain/RegSpellings.cs` both check it). So JH01AB123 and JH01AB0123
+are one vehicle. New devices send new numbers in the canonical form (JH01AB0123); rows saved earlier
+keep the spelling they were typed in, and the server stores a new row's key as sent (it does not
+rewrite or pad). Buses still match by the exact key. The vehicle list is separate from the bus list.
 
 | Result | When |
 | --- | --- |
 | `accepted` | New vehicle stored. |
 | `duplicate` | The id is already stored; or the id was already merged (then with `canonicalId`). |
-| `merged` + `canonicalId` | Another vehicle already has this registration key. The phone's id becomes an alias of it. The existing vehicle **keeps its own type** (the first to reach the server wins); if it had been deactivated it is active again. |
+| `merged` + `canonicalId` | Another vehicle already has this registration under some spelling. The phone's id becomes an alias of it. The existing vehicle **keeps its own type** (the first to reach the server wins); if it had been deactivated it is active again. |
 | `rejected` `VALIDATION` | Blank, over-long or symbol-only `regNo`; missing or unknown `vehicleTypeId`; empty `id`; data the database cannot store. |
 
 **Pass create:** `id`, `vehicleId`, `officerId`, `vehicleTypeId`, `feePaise`, `deviceCreatedAt`,
@@ -424,7 +429,7 @@ non-voided passes.
 updated `PassDto`. Works on any day. `reason` is required (≤ 500). Unset fields do not change. `updatedAt`, when
 sent, must equal the pass's current `updatedAt` (microsecond precision) or the call is `409 CONFLICT` and nothing
 changes; use the `updatedAt` of the last response for the next edit. `regNo` is looked up by registration key
-(spaces/case/punctuation ignored, ≤ 20 chars): an existing vehicle is used (an inactive one is reactivated, as in the sync merge), an unknown registration creates a
+under any spelling, as in vehicle create (spaces/case/punctuation and padding zeros ignored, ≤ 20 chars): an existing vehicle is used (an inactive one is reactivated, as in the sync merge), an unknown registration creates a
 vehicle (of `vehicleTypeId`, else the pass's type; audited as `Vehicle`/`Create`). Moving a pass to another
 vehicle without sending `vehicleTypeId` moves the type snapshot to that vehicle's type and keeps the fee (§7.1), so
 `feeDiffers` is recomputed and often becomes `true`. A voided pass cannot be edited (`VALIDATION`). A request that
@@ -442,7 +447,8 @@ unknown pass.
 punctuation ignored) and matched anywhere inside the vehicle's key; blank or punctuation-only `q` lists all.
 
 **`PUT /api/admin/vehicles/{id}`** — `{ "vehicleTypeId"?, "regNo"? }` → `{ "id", "regNo", "vehicleTypeId", "isActive" }`.
-Same rules as bus edits: a registration change re-keys the vehicle and must stay unique (`409 CONFLICT`),
+Same rules as bus edits: a registration change re-keys the vehicle and must stay unique under any spelling of the
+number (another vehicle holding JH01AB123 makes JH01AB0123 a `409 CONFLICT`; a vehicle may take another spelling of its own number),
 over-long or blank → `VALIDATION`; an unknown `vehicleTypeId` → `VALIDATION`. Existing passes keep their
 snapshots. Audit `Vehicle`/`MasterUpdate`.
 
