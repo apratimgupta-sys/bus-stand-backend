@@ -63,6 +63,16 @@ public class CorsTests : IDisposable
     }
 
     [Fact]
+    public async Task Response_exposes_Content_Disposition_to_the_allowed_origin()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/health");
+        request.Headers.Add("Origin", Allowed);
+        var response = await _client.SendAsync(request);
+
+        Assert.Contains("Content-Disposition", Header(response, "Access-Control-Expose-Headers")!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Unknown_origin_gets_no_cors_headers()
     {
         var response = await _client.SendAsync(Preflight("https://evil.example"));

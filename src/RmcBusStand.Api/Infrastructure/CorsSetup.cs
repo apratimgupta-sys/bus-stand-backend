@@ -40,6 +40,7 @@ public static class CorsSetup
             .WithOrigins(origins.ToArray())
             .WithMethods("GET", "POST", "PUT")
             .WithHeaders("Authorization", "Content-Type")
+            .WithExposedHeaders("Content-Disposition") // the CSV export names its file here; a browser hides it otherwise
             .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
         return services;
     }
