@@ -522,3 +522,21 @@ UUID or unknown, or `shift` is not `morning` / `evening`.
   and `differencePaise` (deposit − current expected) are `null` without a deposit.
 - **`issues`:** the latest 20 voided or fee-differs passes (by that instant), `kind` `void` (wins when both) or
   `feeDiffers`; `time` is HH:mm IST.
+
+**`GET /api/admin/passes/export?from=YYYY-MM-DD&to=YYYY-MM-DD[&vehicleTypeId=…][&shift=morning|evening][&officerId=…]`** —
+the passes of the dashboard filter as CSV. Same query string, range rules and `VALIDATION` 400s as the dashboard
+(≤ 366 days, not after today IST, not before 2020-01-01, known ids). Admin only.
+
+- **Response:** `text/csv; charset=utf-8`, UTF-8 with a BOM (so Excel reads ₹ and Hindi names), and
+  `Content-Disposition: attachment; filename="passes_<from>_<to>.csv"`. Records end with CRLF.
+- **Columns, in order:** `Date`, `Time (IST)`, `Shift`, `Registration`, `Vehicle type`, `Fee (₹)`, `Fee differs`,
+  `Status`, `Void reason`, `Officer`, `Pass ID`.
+- **Values:** `Date` is the business date (YYYY-MM-DD); `Time (IST)` is HH:mm of the instant the business date comes from
+  (device time, or the server receive time when the device clock was reset or ahead; §6, same as the dashboard's
+  `byHour`); `Shift` is `Morning` / `Evening`; `Fee (₹)` is rupees with two decimals and a dot (`1234.50`);
+  `Fee differs` is `Yes` / `No`; `Status` is `Active` / `Voided` (`Void reason` is empty unless voided); the registration,
+  vehicle type and officer are the snapshots on the pass.
+- **Rows:** every pass in the range, voided included, ordered by date, then time, then id. No row limit; the body is
+  streamed from a database reader, never built in memory.
+- **Escaping:** RFC 4180 (a field with a comma, quote, CR or LF is quoted, quotes doubled). A text field starting with
+  `=`, `+`, `-`, `@`, tab or CR gets a leading `'` so a spreadsheet does not run it as a formula.

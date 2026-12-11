@@ -32,11 +32,12 @@ public sealed class AdminController : ControllerBase
     private readonly ShiftSummaryQuery _shifts;
     private readonly DepositService _deposits;
     private readonly DashboardQuery _dashboard;
+    private readonly PassExport _export;
     private readonly IClock _clock;
 
     public AdminController(
         AppDbContext db, EntryWriter entries, MasterWriter masters, MasterAdmin admin,
-        PassAdmin passAdmin, ShiftSummaryQuery shifts, DepositService deposits, DashboardQuery dashboard, IClock clock)
+        PassAdmin passAdmin, ShiftSummaryQuery shifts, DepositService deposits, DashboardQuery dashboard, PassExport export, IClock clock)
     {
         _db = db;
         _entries = entries;
@@ -46,6 +47,7 @@ public sealed class AdminController : ControllerBase
         _shifts = shifts;
         _deposits = deposits;
         _dashboard = dashboard;
+        _export = export;
         _clock = clock;
     }
 
@@ -62,6 +64,22 @@ public sealed class AdminController : ControllerBase
         if (bound.Error is { } error)
             return ApiProblem.Result(400, "VALIDATION", error);
         return Ok(await _dashboard.GetAsync(bound.Filter!, bound.Range!, ct));
+    }
+
+    /// <summary>
+    /// CSV of the filtered passes (voided included), streamed. Same query string and validation as the dashboard.
+    /// See sync-contract §7.4.
+    /// </summary>
+    [HttpGet("passes/export")]
+    public async Task<IActionResult> ExportPasses(CancellationToken ct)
+    {
+        var bound = await DashboardFilterBinder.BindAsync(Request.Query, BusinessDate.FromUtc(_clock.UtcNow), _db, ct);
+        if (bound.Error is { } error)
+            return ApiProblem.Result(400, "VALIDATION", error);
+        Response.ContentType = PassExport.ContentType;
+        Response.Headers.ContentDisposition = $"attachment; filename=\"{PassExport.FileName(bound.Filter!)}\"";
+        await _export.WriteAsync(Response.Body, bound.Filter!, ct);
+        return new EmptyResult();
     }
 
     [HttpGet("entries")]
