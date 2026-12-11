@@ -117,6 +117,7 @@ public class PassExportTests : DashboardTestBase
         var (text, response) = await ExportAsync(s.Range);
 
         Assert.Equal("text/csv; charset=utf-8", response.Content.Headers.ContentType!.ToString());
+        Assert.True(response.Headers.CacheControl!.NoStore);
         Assert.Equal("attachment", response.Content.Headers.ContentDisposition!.DispositionType);
         Assert.Equal($"passes_{s.D0:yyyy-MM-dd}_{s.D2:yyyy-MM-dd}.csv", response.Content.Headers.ContentDisposition.FileName!.Trim('"'));
         var bytes = await response.Content.ReadAsByteArrayAsync();

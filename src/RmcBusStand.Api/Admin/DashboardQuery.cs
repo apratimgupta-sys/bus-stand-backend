@@ -1,6 +1,8 @@
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
@@ -94,6 +96,10 @@ public sealed class DashboardQuery
         await _db.Database.OpenConnectionAsync(ct);
         try
         {
+            // One snapshot for every statement (a sync push in between must not make the parts of the answer disagree).
+            // The raw commands and EF's ShiftSummaryQuery both run on this connection, so they join the transaction.
+            await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
             var unfiltered = filter.VehicleTypeIds.Count == 0 && filter.OfficerIds.Count == 0;
             var hasPrevious = range.PreviousFrom is not null && range.PreviousTo is not null;
 
@@ -141,6 +147,7 @@ public sealed class DashboardQuery
                 range.From, range.To, DashboardRange.Wire(range.Bucket),
                 hasPrevious ? new DashboardPeriod(range.PreviousFrom!.Value, range.PreviousTo!.Value) : null,
                 _shifts.TicketsIncluded, kpis, previousKpis, series, byType, byHour, byOfficer, deposits, issues);
+            // (disposing the transaction without a commit rolls back: nothing was written)
         }
         finally
         {
@@ -182,6 +189,14 @@ public sealed class DashboardQuery
             .OrderByDescending(x => x.CollectionPaise).ThenBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Id);
 
     /// <summary>Non-voided passes of one (date, shift).</summary>
+    /// <summary>A command on the context's connection, inside its current transaction (the dashboard's snapshot) when there is one.</summary>
+    private DbCommand NewCommand()
+    {
+        var command = _db.Database.GetDbConnection().CreateCommand();
+        command.Transaction = _db.Database.CurrentTransaction?.GetDbTransaction();
+        return command;
+    }
+
     private sealed record Cell(DateOnly Date, Shift Shift, int Passes, decimal Collection);
 
     /// <summary>Non-voided passes of one (type, type name, officer, officer name).</summary>
@@ -189,7 +204,7 @@ public sealed class DashboardQuery
 
     private async Task<List<Cell>> DayShiftAsync(DashboardFilter filter, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var command = _db.Database.GetDbConnection().CreateCommand();
+        await using var command = NewCommand();
         var where = PassWhere(command, filter, from, to);
         command.CommandText = $"""
             SELECT business_date, shift, count(*)::int, sum(fee)
@@ -206,7 +221,7 @@ public sealed class DashboardQuery
     /// <summary>Non-voided passes per IST hour of the resolved instant (hours without passes are absent).</summary>
     private async Task<Dictionary<int, (int Passes, decimal Collection)>> HoursAsync(DashboardFilter filter, DashboardRange range, CancellationToken ct)
     {
-        await using var command = _db.Database.GetDbConnection().CreateCommand();
+        await using var command = NewCommand();
         var where = PassWhere(command, filter, range.From, range.To);
         AddInstantParameter(command);
         command.CommandText = $"""
@@ -223,7 +238,7 @@ public sealed class DashboardQuery
 
     private async Task<List<Group>> TypeOfficerAsync(DashboardFilter filter, DashboardRange range, CancellationToken ct)
     {
-        await using var command = _db.Database.GetDbConnection().CreateCommand();
+        await using var command = NewCommand();
         var where = PassWhere(command, filter, range.From, range.To);
         // Snapshot names are taken when the server writes the pass, so the latest name is the latest received.
         command.CommandText = $"""
@@ -247,7 +262,7 @@ public sealed class DashboardQuery
     private async Task<(int Voids, int FeeDiffers, int PreviousVoids, int PreviousFeeDiffers)> IssueCountsAsync(
         DashboardFilter filter, DashboardRange range, CancellationToken ct)
     {
-        await using var command = _db.Database.GetDbConnection().CreateCommand();
+        await using var command = NewCommand();
         var where = PassWhere(command, filter, range.PreviousFrom ?? range.From, range.To);
         command.Parameters.Add(new NpgsqlParameter("current_from", NpgsqlDbType.Date) { Value = range.From });
         // (is_voided OR fee_differs) matches the partial index ix_vehicle_passes_issues.
@@ -265,7 +280,7 @@ public sealed class DashboardQuery
 
     private async Task<List<DashboardIssueRow>> IssuesAsync(DashboardFilter filter, DashboardRange range, CancellationToken ct)
     {
-        await using var command = _db.Database.GetDbConnection().CreateCommand();
+        await using var command = NewCommand();
         var where = PassWhere(command, filter, range.From, range.To);
         AddInstantParameter(command);
         command.CommandText = $"""

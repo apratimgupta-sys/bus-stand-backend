@@ -77,6 +77,7 @@ public sealed class AdminController : ControllerBase
         if (bound.Error is { } error)
             return ApiProblem.Result(400, "VALIDATION", error);
         Response.ContentType = PassExport.ContentType;
+        Response.Headers.CacheControl = "no-store";
         Response.Headers.ContentDisposition = $"attachment; filename=\"{PassExport.FileName(bound.Filter!)}\"";
         await _export.WriteAsync(Response.Body, bound.Filter!, ct);
         return new EmptyResult();
