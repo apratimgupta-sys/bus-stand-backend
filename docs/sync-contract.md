@@ -465,8 +465,7 @@ snapshots. Audit `Vehicle`/`MasterUpdate`.
                 "deposit": null, "differencePaise": null, "changedSinceDepositPaise": null } ] }
 ```
 
-`expectedPaise` = `ticketsPaise` (non-voided entries' amounts of the shift) + `passesPaise` (non-voided pass
-fees of the shift), computed live. `differencePaise` = deposit − current expected (negative = shortfall);
+`expectedPaise` = `passesPaise` (non-voided pass fees of the shift) when config `Features:TicketEntries` is off (the default; env `Features__TicketEntries`), or `ticketsPaise` (non-voided entries' amounts) + `passesPaise` when it is on; `ticketsPaise` is always the real ticket total. Computed live. `differencePaise` = deposit − current expected (negative = shortfall);
 `changedSinceDepositPaise` = current expected − `expectedAtRecordingPaise`; both `null` without a deposit.
 
 **`POST /api/admin/deposits`** — `{ "date", "shift", "amountPaise", "note"? }` → 201 with the deposit object above.

@@ -5,11 +5,12 @@ using RmcBusStand.Api.Fees;
 
 namespace RmcBusStand.Api.Admin;
 
-/// <summary>Live expected cash per shift: non-voided ticket amounts plus non-voided pass fees.</summary>
-public sealed record ShiftTotals(Shift Shift, long TicketsPaise, long PassesPaise)
-{
-    public long ExpectedPaise => TicketsPaise + PassesPaise;
-}
+/// <summary>
+/// Live totals per shift: non-voided ticket amounts and non-voided pass fees. <c>TicketsPaise</c> is always the real
+/// ticket total; <c>ExpectedPaise</c> is the cash the shift is expected to bring in: passes only while
+/// <c>Features:TicketEntries</c> is off, tickets plus passes when it is on.
+/// </summary>
+public sealed record ShiftTotals(Shift Shift, long TicketsPaise, long PassesPaise, long ExpectedPaise);
 
 /// <summary>
 /// Expected cash is always computed from the records, never stored. A deposit keeps the expected
@@ -22,9 +23,12 @@ public sealed class ShiftSummaryQuery
 
     private readonly AppDbContext _db;
 
-    public ShiftSummaryQuery(AppDbContext db)
+    private readonly bool _ticketsCount;
+
+    public ShiftSummaryQuery(AppDbContext db, IConfiguration config)
     {
         _db = db;
+        _ticketsCount = config.GetValue<bool>("Features:TicketEntries");
     }
 
     public async Task<IReadOnlyList<ShiftTotals>> TotalsAsync(DateOnly date, CancellationToken ct)
@@ -37,10 +41,12 @@ public sealed class ShiftSummaryQuery
             .Where(p => p.BusinessDate == date && !p.IsVoided)
             .GroupBy(p => p.Shift).Select(g => new { Shift = g.Key, Sum = g.Sum(p => p.Fee) })
             .ToDictionaryAsync(x => x.Shift, x => x.Sum, ct);
-        return AllShifts.Select(s => new ShiftTotals(
-            s,
-            FeeService.ToPaise(tickets.GetValueOrDefault(s)),
-            FeeService.ToPaise(passes.GetValueOrDefault(s)))).ToList();
+        return AllShifts.Select(s =>
+        {
+            var ticketsPaise = FeeService.ToPaise(tickets.GetValueOrDefault(s));
+            var passesPaise = FeeService.ToPaise(passes.GetValueOrDefault(s));
+            return new ShiftTotals(s, ticketsPaise, passesPaise, _ticketsCount ? ticketsPaise + passesPaise : passesPaise);
+        }).ToList();
     }
 
     public async Task<long> ExpectedPaiseAsync(DateOnly date, Shift shift, CancellationToken ct) =>

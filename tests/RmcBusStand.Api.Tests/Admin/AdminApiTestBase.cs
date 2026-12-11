@@ -22,10 +22,10 @@ public abstract class AdminApiTestBase : IDisposable
     protected readonly HttpClient Client;
     private string? _adminToken, _officerToken;
 
-    protected AdminApiTestBase(PostgresFixture postgres)
+    protected AdminApiTestBase(PostgresFixture postgres, bool ticketEntries = true)
     {
         Postgres = postgres;
-        Factory = new ApiFactory(postgres.ConnectionString);
+        Factory = new ApiFactory(postgres.ConnectionString, ticketEntries);
         Client = Factory.CreateClient();
         // Test days are in 2050+; deposits for future dates are refused, so "today" is later.
         Factory.Clock.UtcNow = new DateTimeOffset(2060, 1, 1, 10, 0, 0, TimeSpan.Zero);

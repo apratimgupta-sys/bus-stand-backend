@@ -62,6 +62,10 @@ Environment variables:
   (for example `10.0.0.0/8`). When unset, `X-Forwarded-*` headers are ignored.
 - `Cors__AllowedOrigins`: comma-separated exact origins of the web app (for example
   `https://web.example`; no `*`, no path). When unset, CORS is off.
+- `Features__TicketEntries` (optional, default `false`): whether ticket money counts in a shift's
+  expected cash (deposit difference, expected at recording, changed since deposit). Off: expected =
+  vehicle passes only; `ticketsPaise` is still reported. Entries still sync either way. Keep it equal
+  to the web build's `VITE_TICKET_ENTRIES`.
 - `Entries__MinDeviceTime` (optional): device times before this are treated as a
   reset phone clock (the server's date is used and the entry is flagged
   `clock_suspect`). Default `2026-01-01T00:00:00+05:30`; set it to the go-live date.
