@@ -85,7 +85,8 @@ public abstract class AdminApiTestBase : IDisposable
     }
 
     protected async Task<Guid> SeedPassAsync(Guid vehicleId, Guid officerId, DateOnly day, long feePaise,
-        Shift shift = Shift.Morning, bool voided = false, bool feeDiffers = false, Guid? typeId = null, DateTimeOffset? at = null)
+        Shift shift = Shift.Morning, bool voided = false, bool feeDiffers = false, Guid? typeId = null, DateTimeOffset? at = null,
+        DateTimeOffset? serverAt = null, bool clockSuspect = false)
     {
         await using var db = Postgres.CreateDbContext();
         var vehicle = await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == vehicleId);
@@ -97,8 +98,8 @@ public abstract class AdminApiTestBase : IDisposable
             Id = Guid.CreateVersion7(), VehicleId = vehicle.Id, RegNoSnapshot = vehicle.RegNo,
             VehicleTypeId = type.Id, VehicleTypeNameSnapshot = type.Name, Fee = feePaise / 100m, FeeDiffers = feeDiffers,
             OfficerId = officer.Id, OfficerNameSnapshot = officer.Name, BusinessDate = day, Shift = shift,
-            DeviceCreatedAt = when, ServerReceivedAt = when, DeviceId = "d", IsVoided = voided,
-            VoidReason = voided ? "seed" : null, UpdatedAt = when,
+            DeviceCreatedAt = when, ServerReceivedAt = serverAt ?? when, DeviceId = "d", ClockSuspect = clockSuspect,
+            IsVoided = voided, VoidReason = voided ? "seed" : null, UpdatedAt = when,
         };
         db.VehiclePasses.Add(pass);
         await db.SaveChangesAsync();

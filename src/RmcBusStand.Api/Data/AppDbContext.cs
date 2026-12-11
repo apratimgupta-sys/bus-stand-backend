@@ -274,6 +274,13 @@ public class AppDbContext : DbContext
             b.HasOne(x => x.Officer).WithMany().HasForeignKey(x => x.OfficerId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x => x.BusinessDate).HasDatabaseName("ix_vehicle_passes_business_date");
             b.HasIndex(x => new { x.VehicleId, x.BusinessDate }).HasDatabaseName("ix_vehicle_passes_vehicle_id_business_date");
+            // Dashboard: the issue counts and latest issues read only voided / fee-differs passes (about 3%) ...
+            b.HasIndex([nameof(VehiclePass.BusinessDate)], "ix_vehicle_passes_issues")
+                .HasFilter("is_voided OR fee_differs").IncludeProperties(x => new { x.IsVoided, x.FeeDiffers })
+                .HasDatabaseName("ix_vehicle_passes_issues");
+            // ... and the per-(date, shift) live pass totals (previous period, shift summaries) come from an index-only scan.
+            b.HasIndex([nameof(VehiclePass.BusinessDate), nameof(VehiclePass.Shift)], "ix_vehicle_passes_live_business_date_shift")
+                .HasFilter("NOT is_voided").IncludeProperties(x => x.Fee).HasDatabaseName("ix_vehicle_passes_live_business_date_shift");
         });
 
         modelBuilder.Entity<ShiftDeposit>(b =>

@@ -886,6 +886,18 @@ namespace RmcBusStand.Api.Data.Migrations
                     b.HasIndex("VehicleId", "BusinessDate")
                         .HasDatabaseName("ix_vehicle_passes_vehicle_id_business_date");
 
+                    b.HasIndex(new[] { "BusinessDate" }, "ix_vehicle_passes_issues")
+                        .HasDatabaseName("ix_vehicle_passes_issues")
+                        .HasFilter("is_voided OR fee_differs");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "BusinessDate" }, "ix_vehicle_passes_issues"), new[] { "IsVoided", "FeeDiffers" });
+
+                    b.HasIndex(new[] { "BusinessDate", "Shift" }, "ix_vehicle_passes_live_business_date_shift")
+                        .HasDatabaseName("ix_vehicle_passes_live_business_date_shift")
+                        .HasFilter("NOT is_voided");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "BusinessDate", "Shift" }, "ix_vehicle_passes_live_business_date_shift"), new[] { "Fee" });
+
                     b.ToTable("vehicle_passes", null, t =>
                         {
                             t.HasCheckConstraint("ck_vehicle_passes_fee", "fee >= 0");

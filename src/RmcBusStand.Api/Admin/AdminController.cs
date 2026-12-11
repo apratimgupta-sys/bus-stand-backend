@@ -31,10 +31,12 @@ public sealed class AdminController : ControllerBase
     private readonly PassAdmin _passAdmin;
     private readonly ShiftSummaryQuery _shifts;
     private readonly DepositService _deposits;
+    private readonly DashboardQuery _dashboard;
+    private readonly IClock _clock;
 
     public AdminController(
         AppDbContext db, EntryWriter entries, MasterWriter masters, MasterAdmin admin,
-        PassAdmin passAdmin, ShiftSummaryQuery shifts, DepositService deposits)
+        PassAdmin passAdmin, ShiftSummaryQuery shifts, DepositService deposits, DashboardQuery dashboard, IClock clock)
     {
         _db = db;
         _entries = entries;
@@ -43,6 +45,23 @@ public sealed class AdminController : ControllerBase
         _passAdmin = passAdmin;
         _shifts = shifts;
         _deposits = deposits;
+        _dashboard = dashboard;
+        _clock = clock;
+    }
+
+    // ---- dashboard ----
+
+    /// <summary>
+    /// <c>from</c>, <c>to</c> (YYYY-MM-DD business dates, ≤ 366 days, not after today IST, not before 2020-01-01),
+    /// repeated <c>vehicleTypeId</c> and <c>officerId</c>, optional <c>shift</c>. See sync-contract §7.4.
+    /// </summary>
+    [HttpGet("dashboard")]
+    public async Task<IActionResult> Dashboard(CancellationToken ct)
+    {
+        var bound = await DashboardFilterBinder.BindAsync(Request.Query, BusinessDate.FromUtc(_clock.UtcNow), _db, ct);
+        if (bound.Error is { } error)
+            return ApiProblem.Result(400, "VALIDATION", error);
+        return Ok(await _dashboard.GetAsync(bound.Filter!, bound.Range!, ct));
     }
 
     [HttpGet("entries")]

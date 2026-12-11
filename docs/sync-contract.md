@@ -403,7 +403,7 @@ No new codes. `VALIDATION`, `NOT_FOUND` and `DAY_LOCKED` apply to passes as to e
 `VALIDATION` to vehicles as to buses. Rejected items now have kinds `vehicle` and `pass` besides
 `officer`, `bus` and `entry`.
 
-### 7.4 Admin additions (passes, vehicles, shifts, deposits)
+### 7.4 Admin additions (passes, vehicles, shifts, deposits, dashboard)
 
 All routes are Admin-only and online-only (Officer: 403, no token: 401). Money is integer paise; shifts are
 `morning` / `evening`; a pass is the `PassDto` of §7.2. Errors are problem responses with `code`:
@@ -478,3 +478,47 @@ the current expected cash of that shift (read in the same snapshot as the update
 0 right after a correction. Audit `ShiftDeposit`/`AdminUpdate` with old/new `amountPaise`, `note` and
 `expectedAtRecordingPaise` and the reason (none when none of the three changed). Two corrections at once: the last
 write wins, both audited.
+
+**`GET /api/admin/dashboard?from=YYYY-MM-DD&to=YYYY-MM-DD[&vehicleTypeId=…][&shift=morning|evening][&officerId=…]`** —
+totals for a range of business dates (both inclusive), computed live. Repeat `vehicleTypeId` / `officerId` for
+several values (inactive types and officers allowed). `VALIDATION` 400 when a date is missing or not YYYY-MM-DD,
+`from` > `to`, `to` is after today (IST), `from` is before 2020-01-01, the span is over 366 days, an id is not a
+UUID or unknown, or `shift` is not `morning` / `evening`.
+
+```json
+{ "from": "2026-12-05", "to": "2026-12-11", "bucket": "day",
+  "previous": { "from": "2026-11-28", "to": "2026-12-04" },
+  "ticketsIncluded": false,
+  "kpis": { "collectionPaise": 2450000, "passes": 412, "depositedPaise": 2100000, "expectedPaise": 2450000,
+            "differencePaise": -5000, "shiftsNotDeposited": 2, "voids": 3, "feeDiffers": 5, "ticketsPaise": 0 },
+  "previousKpis": { …same shape as kpis… },
+  "series":   [ { "start": "2026-12-05", "collectionPaise": 350000, "passes": 61 } ],
+  "byType":   [ { "vehicleTypeId": "…", "name": "Car", "passes": 210, "collectionPaise": 1050000 } ],
+  "byHour":   [ { "hour": 0, "passes": 0, "collectionPaise": 0 } ],
+  "byOfficer":[ { "officerId": "…", "name": "Rakesh Kumar", "passes": 230, "collectionPaise": 1300000 } ],
+  "deposits": [ { "date": "2026-12-11", "shift": "evening", "expectedPaise": 180000, "depositedPaise": null, "differencePaise": null } ],
+  "issues":   [ { "passId": "…", "date": "2026-12-11", "time": "14:20", "regNo": "JH01AB1234", "type": "Car",
+                  "kind": "feeDiffers", "feePaise": 6000, "officer": "Rakesh Kumar" } ] }
+```
+
+- Voided passes are left out of every total; `kpis.voids` counts them and `kpis.feeDiffers` counts non-voided passes
+  with `feeDiffers`.
+- **Filters:** `collectionPaise`, `passes`, `voids`, `feeDiffers`, `series`, `byType`, `byHour`, `byOfficer` and `issues`
+  follow every filter. `depositedPaise`, `expectedPaise`, `differencePaise`, `shiftsNotDeposited`, `ticketsPaise` and
+  `deposits` follow only `shift` (a deposit belongs to a shift, not to a type or an officer).
+- **Deposit figures** are the `GET /api/admin/shifts` rows of every (date, shift) in the range: `expectedPaise` follows
+  `Features:TicketEntries` exactly as there (`ticketsIncluded` echoes the switch; `ticketsPaise` is the real
+  ticket total, as in that response). `depositedPaise` / `differencePaise` sum the shifts with a deposit;
+  `shiftsNotDeposited` counts shifts with no deposit and an expected amount above 0.
+- **`previous`** is the period of the same length ending the day before `from`, clamped to start no earlier than
+  2020-01-01; it is `null` (and `previousKpis` all zeros) when `from` is 2020-01-01. `previousKpis` uses the same filters.
+- **`bucket`:** `day` up to 31 days, `week` up to 182 days (weeks start on Monday; the first bucket may start before
+  `from`), else `month` (starts on the 1st). `series` has one entry per bucket, oldest first, empty buckets as zeros.
+- **`byHour`:** always 24 entries (hour 0–23, IST) of the instant the business date comes from: the device time, or
+  the server receive time when the device clock was reset or ahead (clock_suspect, §6).
+- **`byType` / `byOfficer`:** grouped by id, named by the snapshot on the latest received pass, sorted by
+  `collectionPaise`, highest first.
+- **`deposits`:** one row per (date, shift) in the range, newest first (evening before morning); `depositedPaise`
+  and `differencePaise` (deposit − current expected) are `null` without a deposit.
+- **`issues`:** the latest 20 voided or fee-differs passes (by that instant), `kind` `void` (wins when both) or
+  `feeDiffers`; `time` is HH:mm IST.
