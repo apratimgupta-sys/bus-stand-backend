@@ -776,6 +776,16 @@ namespace RmcBusStand.Api.Data.Migrations
                             Fee = 20m,
                             Reason = "Initial fee",
                             VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000005")
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-0000000000f6"),
+                            ChangedByRole = "System",
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            EffectiveFrom = new DateOnly(2000, 1, 1),
+                            Fee = 20m,
+                            Reason = "Initial fee",
+                            VehicleTypeId = new Guid("0197c000-0000-7000-8000-000000000006")
                         });
                 });
 
@@ -954,6 +964,14 @@ namespace RmcBusStand.Api.Data.Migrations
                             IsActive = true,
                             Name = "Tempo",
                             SortOrder = 5
+                        },
+                        new
+                        {
+                            Id = new Guid("0197c000-0000-7000-8000-000000000006"),
+                            CreatedAt = new DateTimeOffset(new DateTime(2026, 12, 8, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
+                            IsActive = true,
+                            Name = "Bike",
+                            SortOrder = 6
                         });
                 });
 

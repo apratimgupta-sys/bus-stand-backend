@@ -8,8 +8,9 @@ public static class VehicleSeed
     public static readonly Guid Car = Guid.Parse("0197c000-0000-7000-8000-000000000003");
     public static readonly Guid GoodsVehicle = Guid.Parse("0197c000-0000-7000-8000-000000000004");
     public static readonly Guid Tempo = Guid.Parse("0197c000-0000-7000-8000-000000000005");
+    public static readonly Guid Bike = Guid.Parse("0197c000-0000-7000-8000-000000000006");
 
-    public static readonly Guid[] TypeIds = [BusIntrastate, BusInterstate, Car, GoodsVehicle, Tempo];
+    public static readonly Guid[] TypeIds = [BusIntrastate, BusInterstate, Car, GoodsVehicle, Tempo, Bike];
 
     public static readonly DateOnly FeeEffectiveFrom = new(2000, 1, 1);
     public static readonly DateTimeOffset SeededAt = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);
@@ -22,5 +23,6 @@ public static class VehicleSeed
         (Car, "Car", 3, 50m, Guid.Parse("0197c000-0000-7000-8000-0000000000f3")),
         (GoodsVehicle, "Goods vehicle", 4, 50m, Guid.Parse("0197c000-0000-7000-8000-0000000000f4")),
         (Tempo, "Tempo", 5, 20m, Guid.Parse("0197c000-0000-7000-8000-0000000000f5")),
+        (Bike, "Bike", 6, 20m, Guid.Parse("0197c000-0000-7000-8000-0000000000f6")),
     ];
 }

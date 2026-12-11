@@ -218,18 +218,18 @@ public class SchemaTests
     }
 
     [Fact]
-    public async Task Seed_has_five_vehicle_types_with_starting_fees()
+    public async Task Seed_has_six_vehicle_types_with_starting_fees()
     {
         await using var db = _postgres.CreateDbContext();
         var types = await db.VehicleTypes.AsNoTracking().Where(t => VehicleSeed.TypeIds.Contains(t.Id)).OrderBy(t => t.SortOrder).ToListAsync();
         Assert.Equal(
-            ["Bus (intrastate)", "Bus (interstate)", "Car", "Goods vehicle", "Tempo"],
+            ["Bus (intrastate)", "Bus (interstate)", "Car", "Goods vehicle", "Tempo", "Bike"],
             types.Select(t => t.Name).ToArray());
         Assert.All(types, t => Assert.True(t.IsActive));
-        Assert.Equal(5, types.Select(t => t.SortOrder).Distinct().Count());
+        Assert.Equal(6, types.Select(t => t.SortOrder).Distinct().Count());
 
         var fees = await db.VehicleFees.AsNoTracking().Where(f => VehicleSeed.TypeIds.Contains(f.VehicleTypeId)).ToListAsync();
-        Assert.Equal(5, fees.Count);
+        Assert.Equal(6, fees.Count);
         Assert.All(fees, f => Assert.Equal(new DateOnly(2000, 1, 1), f.EffectiveFrom));
         decimal FeeOf(string name) => fees.Single(f => f.VehicleTypeId == types.Single(t => t.Name == name).Id).Fee;
         Assert.Equal(150m, FeeOf("Bus (intrastate)"));
@@ -237,6 +237,7 @@ public class SchemaTests
         Assert.Equal(50m, FeeOf("Car"));
         Assert.Equal(50m, FeeOf("Goods vehicle"));
         Assert.Equal(20m, FeeOf("Tempo"));
+        Assert.Equal(20m, FeeOf("Bike"));
     }
 
     [Fact]
