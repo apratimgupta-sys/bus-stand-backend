@@ -106,6 +106,35 @@ New migrations: `dotnet tool run dotnet-ef migrations add <Name> --project src/R
 
 For Supabase, use the session pooler (port 5432) or the direct connection, not the transaction pooler (6543).
 
+## Admin dashboard
+
+`GET /api/admin/dashboard` (Admin only) returns the figures of one period for the web dashboard, and `GET /api/admin/passes/export` the same filtered passes as CSV. The wire shape and rules are in `docs/sync-contract.md`, section 7.4.
+
+- **Range:** `from` and `to` (`YYYY-MM-DD`, IST). `to` may not be after today, the span is at most 366 days, the earliest date is 2020-01-01. The previous period has the same length and ends the day before `from`. The series buckets by day (up to 31 days), week (up to 182 days, starting Monday) or month.
+- **Filters:** `vehicleTypeId` and `officerId` (repeat for several), and `shift=morning|evening`. A bad range or an unknown id is `400 VALIDATION`.
+- **Voided passes** are left out of every total and counted under issues. Busy hours use the same resolved instant as the business date, in IST.
+- **Deposits and filters:** deposits belong to a shift, so `depositedPaise`, `expectedPaise`, `differencePaise` and the `deposits` rows follow only the shift filter. A type or officer filter does not change them. Expected cash follows `Features__TicketEntries`, like the Daily record.
+- **CSV:** `text/csv; charset=utf-8` with a BOM, `Content-Disposition: attachment; filename="passes_<from>_<to>.csv"` (exposed to the web origin through CORS), streamed row by row. Columns: Date, Time (IST), Shift, Registration, Vehicle type, Fee (₹) (2 decimals), Fee differs (Yes/No), Status (Active/Voided), Void reason, Officer, Pass ID. Voided passes are included; rows are ordered by date, then time. Text starting with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe so a spreadsheet does not run it as a formula.
+
+### Migration
+
+The migration `AddDashboardIndexes` adds two partial indexes on `vehicle_passes`: one for the issue counts and the latest issues (about 3% of rows), and one for the per-shift totals (about 22 MB per year of 2,000 passes a day). Deploy it with the usual migration bundle, before the new API starts.
+
+### Timing
+
+Totals are computed in the database. `scripts/dashboard-perf.sh` seeds 366 days of 2,000 passes (732,000 rows) into a scratch database, starts the API and times the endpoint (`SEED_DAYS=732` seeds two years, `SINGLE_CORE=1` turns off parallel queries, `RESEED=1` starts over). Measured on a 2-vCPU machine shared with other work, so expect about 100 ms either way. Median of 5 requests, including HTTP and auth (30–60 ms):
+
+| 366-day range, no filter | Time |
+| --- | --- |
+| 1 year of data | 457 ms (another run: 422) |
+| 1 year of data, single core | 446 ms |
+| 2 years of data (previous period full) | 648 ms |
+| 2 years of data, single core | 741 ms |
+
+Other ranges on 1 year of data: Today 17 ms, 7 days 21 ms, 30 days 64 ms, 182 days 272 ms, 366 days with car + bike filter 504 ms, morning shift only 332 ms.
+
+The target is under 500 ms for 366 days at about 2,000 passes a day. It is met for the first year and **missed once about two years of history exist**: the busy-hours query runs on one core (the planner misjudges its group count) and costs about 240 ms by itself. Render's free plan is slower than the machine used here, and the figures were **not measured on Render**. Short ranges, which are the common case, are far inside the target. If the year view is too slow in production, the options are: take the hour counts from the device time with `CREATE STATISTICS` so the query can run in parallel, and correct the few server-time rows separately; or keep a pre-aggregated daily table.
+
 ## Staging (Supabase)
 
 1. Copy `.env.staging.example` to `.env.staging` and fill it in. The file is git-ignored.
