@@ -142,11 +142,12 @@ public sealed record VehicleDto(Guid Id, string RegNo, Guid VehicleTypeId, bool 
 /// <summary>
 /// A vehicle pass (v2): pull rows and the <c>pass</c> of a rejected pass update or void.
 /// <c>FeePaise</c> is the fee charged; <c>Shift</c> is <c>morning</c> or <c>evening</c>.
+/// <c>VehicleId</c> and <c>RegNoSnapshot</c> are null for a pass saved without a registration.
 /// </summary>
 public sealed record PassDto(
     Guid Id,
-    Guid VehicleId,
-    string RegNoSnapshot,
+    Guid? VehicleId,
+    string? RegNoSnapshot,
     Guid VehicleTypeId,
     string VehicleTypeNameSnapshot,
     long FeePaise,

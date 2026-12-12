@@ -261,6 +261,8 @@ public class AppDbContext : DbContext
             {
                 t.HasCheckConstraint("ck_vehicle_passes_fee", "fee >= 0");
                 t.HasCheckConstraint("ck_vehicle_passes_shift", "shift IN (1, 2)");
+                // A pass without a registration has neither the vehicle nor its snapshot.
+                t.HasCheckConstraint("ck_vehicle_passes_reg_with_vehicle", "(vehicle_id IS NULL) = (reg_no_snapshot IS NULL)");
             });
             b.HasKey(x => x.Id);
             b.Property(x => x.Id).ValueGeneratedNever();

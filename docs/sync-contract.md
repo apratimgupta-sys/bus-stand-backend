@@ -299,8 +299,10 @@ rewrite or pad). Buses still match by the exact key. The vehicle list is separat
 | `merged` + `canonicalId` | Another vehicle already has this registration under some spelling. The phone's id becomes an alias of it. The existing vehicle **keeps its own type** (the first to reach the server wins); if it had been deactivated it is active again. |
 | `rejected` `VALIDATION` | Blank, over-long or symbol-only `regNo`; missing or unknown `vehicleTypeId`; empty `id`; data the database cannot store. |
 
-**Pass create:** `id`, `vehicleId`, `officerId`, `vehicleTypeId`, `feePaise`, `deviceCreatedAt`,
-all required. `vehicleId` and `officerId` may be merged ids; they resolve to the canonical record.
+**Pass create:** `id`, `officerId`, `vehicleTypeId`, `feePaise`, `deviceCreatedAt` are required.
+`vehicleId` is optional: absent or `null` is a pass saved without a registration, stored with a null
+vehicle and a null registration snapshot (an unknown `vehicleId` is still `VALIDATION`).
+`vehicleId` and `officerId` may be merged ids; they resolve to the canonical record.
 `vehicleTypeId` and `feePaise` are the type and fee the device charged: the server stores them as
 they are (a type deactivated meanwhile is still accepted: the money was collected), with snapshots
 of the canonical vehicle's registration and of the type's name. After a merge the pass therefore
@@ -383,6 +385,8 @@ does not download the vehicle list it would ignore).
                 "updatedAt": "2026-12-03T09:13:05+00:00" } ]
 }
 ```
+
+A pass saved without a registration has `"vehicleId": null` and `"regNoSnapshot": null`.
 
 - `entries[].shift`: `morning` / `evening`, appended after the v1 fields (v2 pull only).
 - `vehicleTypes`: every type, deactivated included, by display order (`sortOrder`, then name);

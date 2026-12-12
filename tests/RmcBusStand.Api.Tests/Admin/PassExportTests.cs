@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using RmcBusStand.Api.Admin;
+using RmcBusStand.Api.Data;
 using RmcBusStand.Api.Domain;
 using RmcBusStand.Api.Tests.Infrastructure;
 using Xunit;
@@ -191,6 +192,18 @@ public class PassExportTests : DashboardTestBase
         Assert.Equal("Morning", voided[2]);
         Assert.Equal("10.00", voided[5]);
         Assert.Equal("No", voided[6]);
+    }
+
+    [Fact]
+    public async Task A_pass_without_a_registration_has_an_empty_registration_cell()
+    {
+        var day = NewBlock().AddDays(6);
+        var officer = await SeedOfficerAsync();
+        var id = await SeedPassAsync(null, officer, day, 5_000, Shift.Morning, typeId: VehicleSeed.Car);
+
+        var row = (await RowsAsync($"from={day:yyyy-MM-dd}&to={day:yyyy-MM-dd}")).Skip(1).Single(r => r[10] == id.ToString());
+
+        Assert.Equal(("", "Car", "50.00"), (row[3], row[4], row[5]));
     }
 
     [Fact]

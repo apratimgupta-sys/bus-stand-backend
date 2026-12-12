@@ -177,6 +177,32 @@ public class AdminPassesTests : AdminApiTestBase
     }
 
     [Fact]
+    public async Task Pass_without_a_registration_lists_with_null_and_can_be_edited_or_given_one()
+    {
+        var day = NewDay();
+        var officer = await SeedOfficerAsync();
+        var car = await SeedVehicleAsync(VehicleSeed.Car);
+        var id = await SeedPassAsync(null, officer, day, 5_000, typeId: VehicleSeed.Car);
+
+        var listed = (await BodyAsync(await AdminGetAsync($"/api/admin/passes?date={day:yyyy-MM-dd}")))
+            .GetProperty("passes").EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == id);
+        Assert.Equal((JsonValueKind.Null, JsonValueKind.Null), (listed.GetProperty("vehicleId").ValueKind, listed.GetProperty("regNoSnapshot").ValueKind));
+
+        // A type change keeps it without a registration.
+        var typed = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{id}", new { vehicleTypeId = VehicleSeed.Tempo, reason = "Was a tempo" });
+        Assert.Equal(HttpStatusCode.OK, typed.StatusCode);
+        var afterType = await BodyAsync(typed);
+        Assert.Equal((JsonValueKind.Null, VehicleSeed.Tempo), (afterType.GetProperty("regNoSnapshot").ValueKind, afterType.GetProperty("vehicleTypeId").GetGuid()));
+
+        // Typing a registration links the vehicle and takes its type, as for any pass.
+        var linked = await AdminSendAsync(HttpMethod.Put, $"/api/admin/passes/{id}", new { regNo = car.RegNo, reason = "Number found" });
+        Assert.Equal(HttpStatusCode.OK, linked.StatusCode);
+        var body = await BodyAsync(linked);
+        Assert.Equal((car.Id, car.RegNo, VehicleSeed.Car),
+            (body.GetProperty("vehicleId").GetGuid(), body.GetProperty("regNoSnapshot").GetString(), body.GetProperty("vehicleTypeId").GetGuid()));
+    }
+
+    [Fact]
     public async Task Edit_regNo_under_either_spelling_reuses_the_legacy_vehicle_and_creates_none()
     {
         var day = NewDay();

@@ -39,7 +39,7 @@ public sealed record DashboardIssueRow(
     Guid PassId,
     DateOnly Date,
     string Time,
-    string RegNo,
+    string? RegNo,
     string Type,
     string Kind,
     long FeePaise,

@@ -299,7 +299,7 @@ public sealed class DashboardQuery
                 reader.GetGuid(0),
                 reader.GetFieldValue<DateOnly>(1),
                 instant.ToString("HH:mm", CultureInfo.InvariantCulture),
-                reader.GetString(3),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.GetString(4),
                 reader.GetBoolean(5) ? "void" : "feeDiffers",
                 FeeService.ToPaise(reader.GetDecimal(6)),

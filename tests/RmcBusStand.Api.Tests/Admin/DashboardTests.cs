@@ -336,6 +336,22 @@ public class DashboardTests : DashboardTestBase
     }
 
     [Fact]
+    public async Task A_pass_without_a_registration_counts_and_lists_with_a_null_regNo()
+    {
+        var day = NewBlock().AddDays(6);
+        var officer = await SeedOfficerAsync();
+        await SeedPassAsync(null, officer, day, 5_000, Shift.Morning, typeId: VehicleSeed.Car);
+        var voided = await SeedPassAsync(null, officer, day, 2_000, Shift.Morning, voided: true, typeId: VehicleSeed.Tempo);
+
+        var body = await DashboardAsync($"from={day:yyyy-MM-dd}&to={day:yyyy-MM-dd}");
+
+        Assert.Equal((5_000L, 1L), (L(body.GetProperty("kpis"), "collectionPaise"), L(body.GetProperty("kpis"), "passes")));
+        var issue = Assert.Single(A(body, "issues"));
+        Assert.Equal(voided, issue.GetProperty("passId").GetGuid());
+        Assert.Equal(JsonValueKind.Null, issue.GetProperty("regNo").ValueKind);
+    }
+
+    [Fact]
     public async Task Issues_are_capped_at_the_latest_20()
     {
         var day = NewBlock().AddDays(5);

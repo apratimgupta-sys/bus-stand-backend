@@ -84,18 +84,19 @@ public abstract class AdminApiTestBase : IDisposable
         return (vehicle.Id, reg);
     }
 
-    protected async Task<Guid> SeedPassAsync(Guid vehicleId, Guid officerId, DateOnly day, long feePaise,
+    /// <summary>A pass; with no vehicle (no registration) <paramref name="typeId"/> is required.</summary>
+    protected async Task<Guid> SeedPassAsync(Guid? vehicleId, Guid officerId, DateOnly day, long feePaise,
         Shift shift = Shift.Morning, bool voided = false, bool feeDiffers = false, Guid? typeId = null, DateTimeOffset? at = null,
         DateTimeOffset? serverAt = null, bool clockSuspect = false)
     {
         await using var db = Postgres.CreateDbContext();
-        var vehicle = await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == vehicleId);
+        var vehicle = vehicleId is null ? null : await db.Vehicles.AsNoTracking().SingleAsync(v => v.Id == vehicleId);
         var officer = await db.Officers.AsNoTracking().SingleAsync(o => o.Id == officerId);
-        var type = await db.VehicleTypes.AsNoTracking().SingleAsync(t => t.Id == (typeId ?? vehicle.VehicleTypeId));
+        var type = await db.VehicleTypes.AsNoTracking().SingleAsync(t => t.Id == (typeId ?? vehicle!.VehicleTypeId));
         var when = at ?? AtIst(day, shift == Shift.Morning ? 9 : 15);
         var pass = new VehiclePass
         {
-            Id = Guid.CreateVersion7(), VehicleId = vehicle.Id, RegNoSnapshot = vehicle.RegNo,
+            Id = Guid.CreateVersion7(), VehicleId = vehicle?.Id, RegNoSnapshot = vehicle?.RegNo,
             VehicleTypeId = type.Id, VehicleTypeNameSnapshot = type.Name, Fee = feePaise / 100m, FeeDiffers = feeDiffers,
             OfficerId = officer.Id, OfficerNameSnapshot = officer.Name, BusinessDate = day, Shift = shift,
             DeviceCreatedAt = when, ServerReceivedAt = serverAt ?? when, DeviceId = "d", ClockSuspect = clockSuspect,

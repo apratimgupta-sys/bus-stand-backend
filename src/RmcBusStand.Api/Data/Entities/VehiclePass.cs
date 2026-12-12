@@ -5,9 +5,11 @@ namespace RmcBusStand.Api.Data.Entities;
 public class VehiclePass
 {
     public Guid Id { get; set; }
-    public Guid VehicleId { get; set; }
-    public Vehicle Vehicle { get; set; } = null!;
-    public string RegNoSnapshot { get; set; } = string.Empty;
+    /// <summary>Null when the officer saved the pass without a registration.</summary>
+    public Guid? VehicleId { get; set; }
+    public Vehicle? Vehicle { get; set; }
+    /// <summary>Null exactly when <see cref="VehicleId"/> is null.</summary>
+    public string? RegNoSnapshot { get; set; }
     public Guid VehicleTypeId { get; set; }
     public VehicleType VehicleType { get; set; } = null!;
     public string VehicleTypeNameSnapshot { get; set; } = string.Empty;

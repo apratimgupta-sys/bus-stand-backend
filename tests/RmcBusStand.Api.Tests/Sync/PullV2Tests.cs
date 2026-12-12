@@ -125,7 +125,7 @@ public class PullV2Tests : IDisposable
 
         var passes = (await PullAsync()).GetProperty("passes").EnumerateArray().ToList();
 
-        var mine = passes.Where(p => p.GetProperty("vehicleId").GetGuid() == vehicle.Id).ToList();
+        var mine = passes.Where(p => p.GetProperty("vehicleId").ValueKind == JsonValueKind.String && p.GetProperty("vehicleId").GetGuid() == vehicle.Id).ToList();
         Assert.Equal([today.Id, yesterday.Id], mine.Select(p => p.GetProperty("id").GetGuid()));
         Assert.DoesNotContain(passes, p => p.GetProperty("id").GetGuid() == older.Id || p.GetProperty("id").GetGuid() == tomorrow.Id);
         Assert.Equal(
@@ -134,6 +134,29 @@ public class PullV2Tests : IDisposable
         Assert.Equal(("morning", "2026-12-02", false, 5_000L),
             (mine[1].GetProperty("shift").GetString(), mine[1].GetProperty("businessDate").GetString(),
                 mine[1].GetProperty("feeDiffers").GetBoolean(), mine[1].GetProperty("feePaise").GetInt64()));
+    }
+
+    [Fact]
+    public async Task Pass_without_a_vehicle_is_pulled_with_null_vehicle_and_registration()
+    {
+        var (officer, _) = await SeedMastersAsync();
+        var now = _factory.Clock.UtcNow;
+        var pass = new VehiclePass
+        {
+            Id = Guid.CreateVersion7(), VehicleId = null, RegNoSnapshot = null, VehicleTypeId = VehicleSeed.Car,
+            VehicleTypeNameSnapshot = "Car", Fee = 50m, OfficerId = officer.Id, OfficerNameSnapshot = officer.Name,
+            BusinessDate = Today, Shift = Shift.Evening, DeviceCreatedAt = now, ServerReceivedAt = now, DeviceId = "device-1", UpdatedAt = now,
+        };
+        await using (var db = _postgres.CreateDbContext())
+        {
+            db.VehiclePasses.Add(pass);
+            await db.SaveChangesAsync();
+        }
+
+        var row = (await PullAsync()).GetProperty("passes").EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == pass.Id);
+
+        Assert.Equal((JsonValueKind.Null, JsonValueKind.Null),
+            (row.GetProperty("vehicleId").ValueKind, row.GetProperty("regNoSnapshot").ValueKind));
     }
 
     [Fact]

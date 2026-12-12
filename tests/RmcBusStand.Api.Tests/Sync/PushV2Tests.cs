@@ -396,6 +396,32 @@ public class PushV2Tests : IDisposable
     }
 
     [Fact]
+    public async Task Pass_without_a_vehicle_is_stored_with_no_registration_and_a_later_update_can_link_one()
+    {
+        var (type, typeName) = await NewTypeAsync(50m);
+        var (officerId, vehicleId) = await MastersAsync(type);
+        var passId = NewId();
+
+        var results = await PushAsync(Payload(passes:
+            [new { op = "create", id = passId, officerId, vehicleTypeId = type, feePaise = 4_000L, deviceCreatedAt = _factory.Clock.UtcNow }]));
+
+        Assert.Equal([new Result(passId, "accepted", null, null)], results);
+        await using var db = _postgres.CreateDbContext();
+        var pass = await db.VehiclePasses.AsNoTracking().SingleAsync(p => p.Id == passId);
+        Assert.Equal(((Guid?)null, (string?)null, type, typeName, 40.00m, true),
+            (pass.VehicleId, pass.RegNoSnapshot, pass.VehicleTypeId, pass.VehicleTypeNameSnapshot, pass.Fee, pass.FeeDiffers));
+        var audit = await db.AuditLogs.AsNoTracking().SingleAsync(a => a.Entity == "VehiclePass" && a.EntityId == passId);
+        using (var values = JsonDocument.Parse(audit.NewValues))
+            Assert.Equal(JsonValueKind.Null, values.RootElement.GetProperty("regNoSnapshot").ValueKind);
+
+        // The counter can still attach a vehicle later; the type comes along unless one is given.
+        Assert.Equal([new Result(passId, "accepted", null, null)], await PushAsync(Payload(passes: [PassUpdate(passId, vehicleId: vehicleId)])));
+        var linked = await db.VehiclePasses.AsNoTracking().SingleAsync(p => p.Id == passId);
+        Assert.Equal(vehicleId, linked.VehicleId);
+        Assert.NotNull(linked.RegNoSnapshot);
+    }
+
+    [Fact]
     public async Task Fee_differs_when_the_device_fee_is_not_the_fee_list_fee_for_the_business_date()
     {
         var (type, _) = await NewTypeAsync(30m);

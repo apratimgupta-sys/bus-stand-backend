@@ -328,19 +328,26 @@ public sealed partial class PushProcessor
 
     private async Task<WriteResult> CreatePassAsync(PushPass p, string deviceId, CancellationToken ct)
     {
-        if (p.Id == Guid.Empty || p.VehicleId is not { } requestedVehicle || p.OfficerId is not { } requestedOfficer
+        if (p.Id == Guid.Empty || p.OfficerId is not { } requestedOfficer
             || p.VehicleTypeId is not { } typeId || p.FeePaise is not { } feePaise || p.DeviceCreatedAt is not { } createdAt)
             return WriteResult.Rejected(Validation);
 
         // Aliases resolve to the canonical record, including a vehicle merged earlier in this push.
-        var vehicleId = await _masters.ResolveVehicleIdAsync(requestedVehicle, ct);
+        // No vehicle id is a pass saved without a registration.
+        Guid? vehicleId = null;
+        if (p.VehicleId is { } requestedVehicle)
+        {
+            vehicleId = await _masters.ResolveVehicleIdAsync(requestedVehicle, ct);
+            if (vehicleId is null)
+                return WriteResult.Rejected(Validation);
+        }
         var officerId = await _masters.ResolveOfficerIdAsync(requestedOfficer, ct);
-        if (vehicleId is null || officerId is null)
+        if (officerId is null)
             return WriteResult.Rejected(Validation);
 
         var officerName = await _db.Officers.Where(o => o.Id == officerId).Select(o => o.Name).SingleAsync(ct);
         return await _passes.CreateAsync(
-            new PassCreate(p.Id, vehicleId.Value, officerId.Value, typeId, feePaise, createdAt, deviceId),
+            new PassCreate(p.Id, vehicleId, officerId.Value, typeId, feePaise, createdAt, deviceId),
             new Actor(Role.Officer, deviceId, officerName), ct);
     }
 

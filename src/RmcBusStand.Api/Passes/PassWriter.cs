@@ -9,9 +9,12 @@ using RmcBusStand.Api.Fees;
 
 namespace RmcBusStand.Api.Passes;
 
-/// <summary><c>VehicleId</c> and <c>OfficerId</c> are canonical ids (aliases already resolved by the caller).</summary>
+/// <summary>
+/// <c>VehicleId</c> and <c>OfficerId</c> are canonical ids (aliases already resolved by the caller).
+/// A null <c>VehicleId</c> is a pass saved without a registration.
+/// </summary>
 public record PassCreate(
-    Guid Id, Guid VehicleId, Guid OfficerId, Guid VehicleTypeId, long FeePaise, DateTimeOffset DeviceCreatedAt, string DeviceId);
+    Guid Id, Guid? VehicleId, Guid OfficerId, Guid VehicleTypeId, long FeePaise, DateTimeOffset DeviceCreatedAt, string DeviceId);
 
 /// <summary>
 /// Fields left null are not changed. A new <c>VehicleId</c> (canonical) without a
@@ -70,11 +73,13 @@ public sealed class PassWriter
             if (!InBounds(command.FeePaise))
                 return Validation;
 
-            var vehicle = await _db.Vehicles.AsNoTracking().SingleOrDefaultAsync(v => v.Id == command.VehicleId, ct);
+            var vehicle = command.VehicleId is { } vehicleId
+                ? await _db.Vehicles.AsNoTracking().SingleOrDefaultAsync(v => v.Id == vehicleId, ct)
+                : null;
             var officer = await _db.Officers.AsNoTracking().SingleOrDefaultAsync(o => o.Id == command.OfficerId, ct);
             // A type deactivated since the device charged the pass is still accepted: the money was collected.
             var type = await _db.VehicleTypes.AsNoTracking().SingleOrDefaultAsync(t => t.Id == command.VehicleTypeId, ct);
-            if (vehicle is null || officer is null || type is null)
+            if ((command.VehicleId is not null && vehicle is null) || officer is null || type is null)
                 return Validation;
 
             var now = Now;
@@ -84,8 +89,8 @@ public sealed class PassWriter
             var pass = new VehiclePass
             {
                 Id = command.Id,
-                VehicleId = vehicle.Id,
-                RegNoSnapshot = vehicle.RegNo,
+                VehicleId = vehicle?.Id,
+                RegNoSnapshot = vehicle?.RegNo,
                 VehicleTypeId = type.Id,
                 VehicleTypeNameSnapshot = type.Name,
                 Fee = command.FeePaise / 100m,

@@ -838,7 +838,6 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasColumnName("officer_name_snapshot");
 
                     b.Property<string>("RegNoSnapshot")
-                        .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("reg_no_snapshot");
 
@@ -854,7 +853,7 @@ namespace RmcBusStand.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
-                    b.Property<Guid>("VehicleId")
+                    b.Property<Guid?>("VehicleId")
                         .HasColumnType("uuid")
                         .HasColumnName("vehicle_id");
 
@@ -901,6 +900,8 @@ namespace RmcBusStand.Api.Data.Migrations
                     b.ToTable("vehicle_passes", null, t =>
                         {
                             t.HasCheckConstraint("ck_vehicle_passes_fee", "fee >= 0");
+
+                            t.HasCheckConstraint("ck_vehicle_passes_reg_with_vehicle", "(vehicle_id IS NULL) = (reg_no_snapshot IS NULL)");
 
                             t.HasCheckConstraint("ck_vehicle_passes_shift", "shift IN (1, 2)");
                         });
@@ -1108,7 +1109,6 @@ namespace RmcBusStand.Api.Data.Migrations
                         .WithMany()
                         .HasForeignKey("VehicleId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_vehicle_passes_vehicles_vehicle_id");
 
                     b.HasOne("RmcBusStand.Api.Data.Entities.VehicleType", "VehicleType")

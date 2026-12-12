@@ -84,7 +84,7 @@ public sealed class PassExport
                 await writer.WriteAsync(',');
                 await writer.WriteAsync(reader.GetInt16(2) == (short)Shift.Morning ? "Morning" : "Evening");
                 await writer.WriteAsync(',');
-                await writer.WriteAsync(Field(reader.GetString(3)));
+                await writer.WriteAsync(Field(reader.IsDBNull(3) ? null : reader.GetString(3)));
                 await writer.WriteAsync(',');
                 await writer.WriteAsync(Field(reader.GetString(4)));
                 await writer.WriteAsync(',');
