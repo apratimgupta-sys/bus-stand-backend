@@ -120,6 +120,8 @@ For Supabase, use the session pooler (port 5432) or the direct connection, not t
 
 The migration `AddDashboardIndexes` adds two partial indexes on `vehicle_passes`: one for the issue counts and the latest issues (about 3% of rows), and one for the per-shift totals (about 22 MB per year of 2,000 passes a day). Deploy it with the usual migration bundle, before the new API starts.
 
+The migration `MakePassVehicleOptional` lets a pass have no vehicle: `vehicle_id` and `reg_no_snapshot` become nullable (both null together, enforced by a check constraint) for passes saved without a registration. Existing rows are unchanged. Apply it before the new API starts, and deploy the web app right after the API.
+
 ### Timing
 
 Totals are computed in the database. `scripts/dashboard-perf.sh` seeds 366 days of 2,000 passes (732,000 rows) into a scratch database, starts the API and times the endpoint (`SEED_DAYS=732` seeds two years, `SINGLE_CORE=1` turns off parallel queries, `RESEED=1` starts over). Measured on a 2-vCPU machine shared with other work, so expect about 100 ms either way. Median of 5 requests, including HTTP and auth (30–60 ms):
